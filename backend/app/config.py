@@ -29,6 +29,10 @@ class Settings(BaseSettings):
 
     JWT_SECRET: str = "change-me"
 
+    # while both cabinets are alive: callbacks for payments we don't know are passed on to Bedolaga
+    LEGACY_WEBHOOK_URL: str = ""
+    NODE_LOAD_URL: str = "http://node-load:8080/stats/nodes"
+
     @property
     def admin_ids(self) -> list[int]:
         return [int(x) for x in self.ADMIN_IDS.replace(" ", "").split(",") if x]

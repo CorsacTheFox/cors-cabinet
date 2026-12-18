@@ -30,6 +30,26 @@ async def send(s, u: User, text: str, kb=None):
         await s.commit()
 
 
+async def autopay_jobs():
+    """Same rule as in Bedolaga: 3 days before the end renew from the balance; no money = only the usual reminders.
+    Just-expired subscriptions are still picked up, so a short outage doesn't cut anyone off."""
+    t = billing.now()
+    async with Session() as s:
+        ids = (await s.execute(select(Subscription.id, Subscription.user_id).where(
+            Subscription.autopay, Subscription.is_trial.is_(False), Subscription.status != "disabled",
+            Subscription.end_date > t - timedelta(hours=2), Subscription.end_date <= t + timedelta(days=3)))).all()
+    for sid, uid in ids:
+        async with Session() as s:  # own session: one failure must not affect the rest
+            try:
+                u, sub = await s.get(User, uid), await s.get(Subscription, sid)
+                q = await billing.autopay_quote(s, u, sub) if u.status == "active" else None
+                if q and q[1] and u.balance_kopeks >= q[1]:
+                    await billing.buy_from_balance(s, uid, sub.tariff_id, q[0], expect_end=sub.end_date)
+                    log.info("autopay: user %s renewed for %s days", uid, q[0])
+            except Exception:
+                log.exception("autopay failed for user %s", uid)
+
+
 async def expiry_jobs():
     t = billing.now()
     async with Session() as s:
@@ -171,7 +191,7 @@ async def run_broadcast(bid: int):
 async def loop():
     tick = 0
     while True:
-        for job, every in ((expiry_jobs, 1), (reconcile_payments, 1), (daily_summary, 1), (traffic_jobs, 3)):
+        for job, every in ((autopay_jobs, 1), (expiry_jobs, 1), (reconcile_payments, 1), (daily_summary, 1), (traffic_jobs, 3)):
             if tick % every == 0:
                 try:
                     await job()

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kv, mailer, notify
+from .. import kv, mailer, notify, referral
 from ..config import settings
 from ..db import get_session
 from ..models import User
@@ -23,13 +23,14 @@ class Tokens(BaseModel):
     refresh_token: str
 
 
-async def user_by_telegram(s: AsyncSession, tg: dict) -> User:
+async def user_by_telegram(s: AsyncSession, tg: dict, ref: str | None = None) -> User:
     tid = int(tg["id"])
     u = await s.scalar(select(User).where(User.telegram_id == tid))
     if not u:
         u = User(telegram_id=tid)
         s.add(u)
         await s.flush()
+        await referral.attach(s, u, ref)
         await notify.to_admins(f"👤 Новый пользователь: {notify.who(u)} (Telegram)")
     u.username = tg.get("username") or u.username
     u.first_name = tg.get("first_name") or u.first_name
@@ -48,11 +49,12 @@ async def auth_config():
 # ---------- Telegram ----------
 class InitData(BaseModel):
     init_data: str
+    ref: str | None = None
 
 
 @r.post("/telegram/webapp")
 async def tg_webapp(body: InitData, s: AsyncSession = Depends(get_session)):
-    u = await user_by_telegram(s, verify_webapp_init_data(body.init_data))
+    u = await user_by_telegram(s, verify_webapp_init_data(body.init_data), body.ref)
     return await issue_tokens(s, u)
 
 
@@ -64,9 +66,9 @@ async def tg_widget(body: dict, s: AsyncSession = Depends(get_session)):
 
 # deep link: app/web shows t.me/<bot>?start=login_<token>; bot confirms; client polls
 @r.post("/deeplink/start")
-async def deeplink_start():
+async def deeplink_start(body: dict | None = None):
     token = secrets.token_urlsafe(16)
-    kv.put(f"dl:{token}", {"user_id": None}, 600)
+    kv.put(f"dl:{token}", {"user_id": None, "ref": str((body or {}).get("ref") or "")[:64]}, 600)
     me = await notify.bot.me() if notify.bot else None
     return {"token": token, "url": f"https://t.me/{me.username if me else ''}?start=login_{token}", "expires_in": 600}
 
@@ -93,6 +95,7 @@ class EmailCode(BaseModel):
     email: str
     code: str
     password: str | None = None
+    ref: str | None = None
 
 
 def _norm(e: str) -> str:
@@ -147,6 +150,7 @@ async def email_verify(body: EmailCode, s: AsyncSession = Depends(get_session)):
         u = User(email=email)
         s.add(u)
         await s.flush()
+        await referral.attach(s, u, body.ref)
         await notify.to_admins(f"👤 Новый пользователь: {notify.who(u)} (почта)")
     u.password_hash, u.email_verified = st["ph"], True
     return await issue_tokens(s, u)
@@ -202,6 +206,7 @@ async def google_url():
 class OAuthCb(BaseModel):
     code: str
     state: str
+    ref: str | None = None
 
 
 @r.post("/google/callback")
@@ -227,6 +232,7 @@ async def google_callback(body: OAuthCb, s: AsyncSession = Depends(get_session))
         u = User(email=email, email_verified=bool(info.get("email_verified")), first_name=info.get("given_name"))
         s.add(u)
         await s.flush()
+        await referral.attach(s, u, body.ref)
         await notify.to_admins(f"👤 Новый пользователь: {notify.who(u)} (Google)")
     u.google_id = gid
     if u.status != "active":

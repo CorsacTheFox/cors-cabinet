@@ -3,19 +3,20 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMe } from '../App.jsx'
 import { api, openPayment, rub, when } from '../api.js'
 import { Field, Logo, Page, Tabs, useLoad, Wait } from '../ui.jsx'
+import { Docs } from './Legal.jsx'
 
-const TYPES = { deposit: 'Пополнение', subscription_payment: 'Подписка', referral_reward: 'Бонус за приглашение', manual: 'Корректировка', gift_payment: 'Подарок', withdrawal: 'Вывод' }
+export const TYPES = { deposit: 'Пополнение', subscription_payment: 'Подписка', referral_reward: 'Бонус за приглашение', manual: 'Корректировка', gift_payment: 'Подарок', withdrawal: 'Вывод' }
 export default function Balance() {
   const { me } = useMe(); const nav = useNavigate(); const q = useLoad(() => api('GET', '/transactions'))
   const [sum, setSum] = useState('300'); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
-  const n = Number(sum), ok = n >= 100 && n <= 100000
+  const n = Number(sum), ok = n >= 1 && n <= 50000
   const pay = async e => { e.preventDefault(); setBusy(true); setErr(''); try { openPayment(await api('POST', '/balance/topup', { amount_kopeks: Math.round(n * 100) }), nav) } catch (e) { setErr(e.message) } setBusy(false) }
   return <Page title="Баланс" back="/">
     <form className="card" onSubmit={pay}><div><small>Сейчас на счёте</small><div className="num" style={{ fontSize: 34, fontWeight: 700, letterSpacing: '-.02em' }}>{rub(me.balance_kopeks)}</div></div>
       <Tabs label="Сумма" items={['150', '300', '500', '1000'].map(v => [v, v + ' ₽'])} value={sum} onChange={setSum} />
-      <Field label="Сумма, ₽" hint="От 100 до 100 000 ₽"><input type="number" inputMode="decimal" min="100" max="100000" step="0.01" value={sum} onChange={e => setSum(e.target.value)} required /></Field>
+      <Field label="Сумма, ₽" hint="От 1 до 50 000 ₽"><input type="number" inputMode="decimal" min="1" max="50000" step="0.01" value={sum} onChange={e => setSum(e.target.value)} required /></Field>
       {err && <div className="note bad" role="alert">{err}</div>}
-      <button className="btn wide" disabled={busy || !ok}>{busy ? 'Секунду…' : 'Пополнить через СБП'}</button></form>
+      <button className="btn wide" disabled={busy || !ok}>{busy ? 'Секунду…' : 'Пополнить через СБП'}</button><Docs>Оплачивая, вы принимаете</Docs></form>
     <div className="sec"><h2>История</h2></div>
     {!q.data ? <Wait q={q} /> : !q.data.length ? <div className="card empty muted">Здесь появятся пополнения и покупки.</div> :
       <div className="rows">{q.data.map(t => <div className="row" key={t.id}><span className="grow"><b>{TYPES[t.type] || 'Операция'}</b><small>{when(t.created_at)}{t.description ? ' · ' + t.description : ''}</small></span><b className="num" style={{ color: t.amount_kopeks > 0 ? 'var(--ok)' : undefined }}>{t.amount_kopeks > 0 ? '+' : ''}{rub(t.amount_kopeks)}</b></div>)}</div>}

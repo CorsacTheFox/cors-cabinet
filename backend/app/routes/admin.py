@@ -1,14 +1,18 @@
+import logging
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import cast, func, or_, select, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import billing, notify, scheduler
+from .. import billing, notify, referral, scheduler
 from ..db import get_session
-from ..models import Broadcast, Payment, Setting, Subscription, Tariff, Ticket, TicketMessage, Transaction, User
+from ..models import Broadcast, Payment, PromoGroup, ReferralEarning, Setting, Subscription, Tariff, Ticket, TicketMessage, Transaction, User
+from ..remnawave import panel
 from ..security import admin_user
+
+log = logging.getLogger("admin")
 
 def row(o) -> dict:
     return {c.key: getattr(o, c.key) for c in o.__table__.columns}
@@ -62,7 +66,7 @@ async def users(q: str = "", page: int = 1, s: AsyncSession = Depends(get_sessio
     rows = (await s.execute(st.order_by(User.id.desc()).offset((page - 1) * 50).limit(50))).all()
     return [{"id": u.id, "telegram_id": u.telegram_id, "username": u.username, "first_name": u.first_name,
              "email": u.email, "balance_kopeks": u.balance_kopeks, "status": u.status, "panel_id": u.panel_id,
-             "created_at": u.created_at, "bot_blocked": u.bot_blocked, "allow_remnawave_writes": u.allow_remnawave_writes,
+             "created_at": u.created_at, "bot_blocked": u.bot_blocked, "promo_group_id": u.promo_group_id, "referred_by_id": u.referred_by_id, "allow_remnawave_writes": u.allow_remnawave_writes,
              "subscription": None if not sub else {"tariff_id": sub.tariff_id, "end_date": sub.end_date,
                                                    "status": sub.status, "is_trial": sub.is_trial}}
             for u, sub in rows]
@@ -74,6 +78,7 @@ class UserPatch(BaseModel):
     extend_days: int | None = None
     status: str | None = None
     allow_remnawave_writes: bool | None = None
+    promo_group_id: int | None = None
 
 
 @r.patch("/users/{uid}")
@@ -85,6 +90,10 @@ async def user_patch(uid: int, body: UserPatch, s: AsyncSession = Depends(get_se
         u.balance_kopeks += body.balance_delta_kopeks
         s.add(Transaction(user_id=u.id, type="manual", amount_kopeks=body.balance_delta_kopeks,
                           description=body.comment or "Корректировка администратором", completed_at=billing.now()))
+    if body.promo_group_id is not None:
+        if not await s.get(PromoGroup, body.promo_group_id):
+            raise HTTPException(400, "unknown group")
+        u.promo_group_id = body.promo_group_id
     if body.status in ("active", "blocked"):
         u.status = body.status
     if body.allow_remnawave_writes is not None:
@@ -115,6 +124,15 @@ class TariffIn(BaseModel):
     sort: int = 0
 
 
+@r.get("/squads")
+async def squads():
+    try:
+        return await panel.squads()
+    except Exception:
+        log.exception("squads list failed")
+        raise HTTPException(502, "panel unavailable")
+
+
 @r.get("/tariffs")
 async def tariffs(s: AsyncSession = Depends(get_session)):
     return [row(t) for t in (await s.scalars(select(Tariff).order_by(Tariff.sort, Tariff.id))).all()]
@@ -137,6 +155,74 @@ async def tariff_update(tid: int, body: TariffIn, s: AsyncSession = Depends(get_
         setattr(t, k, v)
     await s.commit()
     return row(t)
+
+
+# ---------- promo groups and referral rules ----------
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    discounts: dict[str, int] = {}
+
+
+def _discounts(d: dict[str, int]) -> dict[str, int]:
+    if any(not k.isdigit() or not 0 <= v <= 100 for k, v in d.items()):
+        raise HTTPException(400, "bad discounts")
+    return {k: v for k, v in d.items() if v}
+
+
+@r.get("/promo-groups")
+async def promo_groups(s: AsyncSession = Depends(get_session)):
+    default = await s.scalar(select(PromoGroup.id).where(PromoGroup.is_default).limit(1))
+    n: dict = {}
+    for gid, c in (await s.execute(select(User.promo_group_id, func.count()).group_by(User.promo_group_id))).all():
+        n[gid or default] = n.get(gid or default, 0) + c
+    return [{**row(g), "users": n.get(g.id, 0)} for g in (await s.scalars(select(PromoGroup).order_by(PromoGroup.id))).all()]
+
+
+@r.post("/promo-groups")
+async def promo_group_create(body: GroupIn, s: AsyncSession = Depends(get_session)):
+    if await s.scalar(select(PromoGroup.id).where(PromoGroup.name == body.name)):
+        raise HTTPException(409, "name taken")
+    s.add(PromoGroup(name=body.name, discounts=_discounts(body.discounts)))
+    await s.commit()
+    return {"ok": True}
+
+
+@r.put("/promo-groups/{gid}")
+async def promo_group_update(gid: int, body: GroupIn, s: AsyncSession = Depends(get_session)):
+    g = await s.get(PromoGroup, gid)
+    if not g:
+        raise HTTPException(404)
+    if await s.scalar(select(PromoGroup.id).where(PromoGroup.name == body.name, PromoGroup.id != gid)):
+        raise HTTPException(409, "name taken")
+    g.name, g.discounts = body.name, _discounts(body.discounts)
+    await s.commit()
+    return {"ok": True}
+
+
+class ReferralRules(BaseModel):
+    enabled: bool
+    percent: int = Field(ge=0, le=100)
+    min_topup_kopeks: int = Field(ge=0)
+    friend_bonus_kopeks: int = Field(ge=0)
+    inviter_bonus_kopeks: int = Field(ge=0)
+
+
+@r.get("/referral")
+async def referral_get(s: AsyncSession = Depends(get_session)):
+    top = (await s.execute(select(User, func.count(func.distinct(ReferralEarning.referral_id)), func.sum(ReferralEarning.amount_kopeks))
+                           .join(ReferralEarning, ReferralEarning.user_id == User.id).group_by(User.id)
+                           .order_by(func.sum(ReferralEarning.amount_kopeks).desc()).limit(10))).all()
+    return {"rules": await referral.rules(s),
+            "invited": await s.scalar(select(func.count()).select_from(User).where(User.referred_by_id.is_not(None))),
+            "paid_kopeks": int(await s.scalar(select(func.coalesce(func.sum(ReferralEarning.amount_kopeks), 0)))),
+            "top": [{"user": notify.who(u), "friends": n, "earned_kopeks": int(k)} for u, n, k in top]}
+
+
+@r.put("/referral")
+async def referral_put(body: ReferralRules, s: AsyncSession = Depends(get_session)):
+    await s.merge(Setting(key="referral", value=body.model_dump()))
+    await s.commit()
+    return {"ok": True}
 
 
 # ---------- payments ----------
@@ -222,8 +308,10 @@ async def broadcasts(s: AsyncSession = Depends(get_session)):
 # ---------- settings (instructions etc.) ----------
 @r.put("/settings/{key}")
 async def setting_put(key: str, body: dict, s: AsyncSession = Depends(get_session)):
-    if key not in ("instructions",):
+    if key not in ("instructions", "legal_terms", "legal_privacy"):
         raise HTTPException(400, "unknown setting")
+    if key.startswith("legal_") and not str(body.get("value") or "").strip():
+        raise HTTPException(400, "empty document")
     await s.merge(Setting(key=key, value=body.get("value")))
     await s.commit()
     return {"ok": True}

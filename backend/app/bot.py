@@ -6,7 +6,7 @@ from aiogram.filters import CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import and_, select
 
-from . import kv, notify
+from . import kv, notify, referral
 from .db import Session
 from .models import Ticket, TicketMessage, User
 from .config import settings
@@ -15,12 +15,13 @@ log = logging.getLogger("bot")
 dp = Dispatcher()
 
 
-async def ensure_user(s, m: Message) -> User:
+async def ensure_user(s, m: Message, ref: str | None = None) -> User:
     u = await s.scalar(select(User).where(User.telegram_id == m.from_user.id))
     if not u:
         u = User(telegram_id=m.from_user.id)
         s.add(u)
         await s.flush()
+        await referral.attach(s, u, ref)
         await notify.to_admins(f"👤 Новый пользователь: @{notify.esc(m.from_user.username or '-')} tg:{m.from_user.id}")
     u.username = m.from_user.username
     u.first_name = m.from_user.first_name
@@ -32,9 +33,12 @@ async def ensure_user(s, m: Message) -> User:
 
 @dp.message(CommandStart())
 async def start(m: Message, command: CommandObject):
-    async with Session() as s:
-        u = await ensure_user(s, m)
     arg = command.args or ""
+    if arg.startswith("webauth_"):  # links made by already installed apps
+        arg = "login_" + arg[8:]
+    ref = (kv.get(f"dl:{arg[6:]}") or {}).get("ref") if arg.startswith("login_") else arg
+    async with Session() as s:
+        await ensure_user(s, m, ref)
     if arg.startswith("login_"):
         key = f"dl:{arg[6:]}"
         st = kv.get(key)

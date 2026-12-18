@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,6 +29,10 @@ class User(Base):
     trial_used: Mapped[bool] = mapped_column(Boolean, default=False)
     balance_kopeks: Mapped[int] = mapped_column(BigInteger, default=0)
     referred_by_id: Mapped[int | None] = mapped_column(Integer)
+    referral_code: Mapped[str | None] = mapped_column(String(64), unique=True)
+    referral_percent: Mapped[int | None] = mapped_column(Integer)  # personal commission, None = common setting
+    first_topup_done: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # first-topup referral bonus is settled
+    promo_group_id: Mapped[int | None] = mapped_column(Integer)  # None = default group
     notify_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
     bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     allow_remnawave_writes: Mapped[bool] = mapped_column(Boolean, default=False)  # TEST_MODE guard
@@ -53,6 +57,26 @@ class Tariff(Base):
     legacy_id: Mapped[int | None] = mapped_column(Integer, unique=True)
 
 
+class PromoGroup(Base):
+    """Discount group: percent off the tariff price by period, {"30": 25}."""
+    __tablename__ = "promo_groups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    discounts: Mapped[dict] = mapped_column(JSONB, default=dict)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ReferralEarning(Base):
+    __tablename__ = "referral_earnings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)  # who invited
+    referral_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    amount_kopeks: Mapped[int] = mapped_column(BigInteger)
+    reason: Mapped[str] = mapped_column(String(32))  # referral_first_topup / referral_commission_topup
+    legacy_id: Mapped[int | None] = mapped_column(Integer, unique=True)
+    created_at: Mapped[datetime] = ts(server_default=func.now())
+
+
 class Subscription(Base):
     __tablename__ = "subscriptions"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -65,6 +89,8 @@ class Subscription(Base):
     traffic_limit_gb: Mapped[int] = mapped_column(Integer, default=0)
     traffic_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     device_limit: Mapped[int] = mapped_column(Integer, default=5)
+    autopay: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # renew from balance 3 days before the end
+    autopay_days: Mapped[int | None] = mapped_column(Integer)  # chosen period, None = shortest one of the tariff
     squads: Mapped[list] = mapped_column(JSONB, default=list)
     subscription_url: Mapped[str | None] = mapped_column(String(512))
     remnawave_short_uuid: Mapped[str | None] = mapped_column(String(64))
@@ -142,6 +168,16 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = ts()
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = ts(server_default=func.now())
+
+
+class LegalConsent(Base):
+    __tablename__ = "legal_consents"
+    __table_args__ = (UniqueConstraint("user_id", "document"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    document: Mapped[str] = mapped_column(String(32))  # terms / privacy; public_offer / privacy_policy = imported from Bedolaga
+    source: Mapped[str] = mapped_column(String(32), default="cabinet")
+    accepted_at: Mapped[datetime] = ts(server_default=func.now())
 
 
 class NotificationLog(Base):

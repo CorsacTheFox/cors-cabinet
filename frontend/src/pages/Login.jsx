@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { pub, saveTokens } from '../api.js'
+import { pub, refCode, saveTokens } from '../api.js'
 import { Field, Logo } from '../ui.jsx'
+import { Docs } from './Legal.jsx'
 
 const MODES = {
   login: ['Вход по почте', 'Войти'], register: ['Новый аккаунт', 'Получить код'], verify: ['Код из письма', 'Подтвердить почту'],
@@ -16,7 +17,7 @@ function useTelegramLogin(onDone, setErr) {
     setErr(''); clearTimeout(timer.current)
     const w = window.open('', '_blank')
     try {
-      const r = await pub('POST', '/auth/deeplink/start')
+      const r = await pub('POST', '/auth/deeplink/start', { ref: refCode() })
       if (w) { w.opener = null; w.location.href = r.url }
       setLink(r.url)
       const poll = async () => {
@@ -44,7 +45,7 @@ export default function Login({ onDone }) {
   const submit = e => { e.preventDefault(); run(async () => {
     if (mode === 'register') { await pub('POST', '/auth/email/register', f); return go('verify') }
     if (mode === 'forgot') { await pub('POST', '/auth/password/forgot', f); setF({ ...f, password: '' }); return go('reset') }
-    saveTokens(await pub('POST', { login: '/auth/email/login', verify: '/auth/email/verify', reset: '/auth/password/reset' }[mode], f)); onDone()
+    saveTokens(await pub('POST', { login: '/auth/email/login', verify: '/auth/email/verify', reset: '/auth/password/reset' }[mode], { ...f, ref: refCode() })); onDone()
   }) }
   const hasCode = mode === 'verify' || mode === 'reset'
   return <main className="auth">
@@ -66,6 +67,7 @@ export default function Login({ onDone }) {
       </form>
       <div className="split">{mode === 'login' ? <><button className="text-btn" onClick={() => go('register')}>Создать аккаунт</button><button className="text-btn" onClick={() => go('forgot')}>Забыли пароль?</button></> : <button className="text-btn" onClick={() => go('login')}>Вернуться ко входу</button>}</div>
     </section>
+    <div style={{ textAlign: 'center' }}><Docs>Используя кабинет, вы принимаете</Docs></div>
   </main>
 }
 
@@ -75,7 +77,7 @@ export function OAuthCallback({ onDone }) {
     if (once.current) return; once.current = true
     const q = new URLSearchParams(location.search)
     if (!q.get('code')) return setErr('Вход через Google отменён.')
-    pub('POST', '/auth/google/callback', { code: q.get('code'), state: q.get('state') || '' }).then(async t => { saveTokens(t); await onDone(); nav('/', { replace: true }) }).catch(e => setErr(e.message))
+    pub('POST', '/auth/google/callback', { code: q.get('code'), state: q.get('state') || '', ref: refCode() }).then(async t => { saveTokens(t); await onDone(); nav('/', { replace: true }) }).catch(e => setErr(e.message))
   }, [])
   return <main className="auth"><header><Logo size={64} />{err ? <><h1>Войти не получилось</h1><p className="muted">{err}</p><Link className="btn" to="/">Ко входу</Link></> : <p className="muted" role="status">Входим через Google…</p>}</header></main>
 }

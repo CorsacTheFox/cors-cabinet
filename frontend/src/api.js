@@ -15,13 +15,25 @@ export async function initTelegram() {
   const w = window.Telegram?.WebApp
   if (!w?.initData) return
   tg = w; inTelegram = true
-  const theme = () => {
-    document.documentElement.dataset.theme = tg.colorScheme
-    const bg = tg.colorScheme === 'dark' ? '#0A0D16' : '#F3F5FA'
-    try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg) } catch { /* old client */ }
-  }
-  tg.ready(); tg.expand(); theme(); tg.onEvent('themeChanged', theme)
+  tg.ready(); tg.expand(); setTheme(theme)
 }
+
+// light by default; dark only if the user turned it on in the profile
+const listeners = new Set()
+export let theme = localStorage.getItem('cab_theme') === 'dark' ? 'dark' : 'light'
+export function setTheme(t) {
+  theme = t; localStorage.setItem('cab_theme', t); document.documentElement.dataset.theme = t
+  const bg = t === 'dark' ? '#0A0D16' : '#F6F8FC'
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg)
+  try { tg?.setHeaderColor(bg); tg?.setBackgroundColor(bg) } catch { /* old client */ }
+  listeners.forEach(f => f(t))
+}
+export const onTheme = f => { f(theme); listeners.add(f); return () => listeners.delete(f) }
+
+// invite code from ?ref=…, kept until an account is created; Telegram passes its own in start_param
+const fromUrl = new URLSearchParams(location.search).get('ref')
+if (fromUrl && /^[\w-]{3,64}$/.test(fromUrl)) localStorage.setItem('cab_ref', fromUrl)
+export const refCode = () => tg?.initDataUnsafe?.start_param || localStorage.getItem('cab_ref') || undefined
 
 let access = null
 let refreshing = null
@@ -70,11 +82,12 @@ export async function api(method, path, body) {
 export const pub = async (method, path, body) => unwrap(await raw(method, path, body))
 
 const ERR = {
+  'panel unavailable': 'Панель Remnawave не ответила. Попробуйте ещё раз.',
   'wrong email or password': 'Неверная почта или пароль.', 'invalid email': 'Проверьте адрес почты.',
   'password too short': 'Пароль должен быть не короче 8 символов.', 'email already registered': 'Эта почта уже зарегистрирована. Войдите или восстановите пароль.',
   'wrong code': 'Код не подходит. Проверьте цифры из письма.', 'code expired': 'Код устарел. Запросите новый.',
   'too many attempts': 'Слишком много попыток. Запросите новый код.', 'trial already used': 'Вы уже пользовались пробным периодом.',
-  'payment provider error': 'Платёжная система не ответила. Попробуйте ещё раз через минуту.', 'user blocked': 'Аккаунт заблокирован. Напишите в поддержку.',
+  'payment provider error': 'Платёжная система не ответила. Попробуйте ещё раз через минуту.', 'terms not accepted': 'Сначала примите пользовательское соглашение. Обновите страницу, чтобы его открыть.', 'user blocked': 'Аккаунт заблокирован. Напишите в поддержку.',
   'wait a minute before requesting another code': 'Новый код можно запросить через минуту.', 'google exchange failed': 'Google не подтвердил вход. Попробуйте ещё раз.',
   'TEST_MODE: panel writes disabled for this user': 'Кабинет работает в тестовом режиме: отвязка устройств для этого аккаунта выключена.',
 }
@@ -84,7 +97,7 @@ function errText(d, status) {
   return status >= 500 ? 'На сервере что-то сломалось. Попробуйте ещё раз чуть позже.' : typeof d === 'string' && d ? d : 'Не получилось. Попробуйте ещё раз.'
 }
 
-export async function loginTelegramWebApp() { saveTokens(await pub('POST', '/auth/telegram/webapp', { init_data: tg.initData })) }
+export async function loginTelegramWebApp() { saveTokens(await pub('POST', '/auth/telegram/webapp', { init_data: tg.initData, ref: refCode() })) }
 
 // payment page opens outside the mini app, so the app itself waits for the result
 export function openPayment(r, nav) {
@@ -94,7 +107,7 @@ export function openApp(link) {
   if (inTelegram) tg.openLink(location.origin + '/go.html#' + encodeURIComponent(link)); else location.href = link
 }
 
-export const rub = k => (k / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽'
+export const rub = k => (k / 100).toLocaleString('ru-RU', { minimumFractionDigits: k % 100 ? 2 : 0, maximumFractionDigits: 2 }) + ' ₽'
 export const day = s => new Date(s).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).replace(/ г\.$/, '')
 export const when = s => new Date(s).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 export const gb = b => (b / 1024 ** 3).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' ГБ'

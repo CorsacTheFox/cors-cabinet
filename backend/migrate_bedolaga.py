@@ -7,6 +7,7 @@ Usage: python migrate_bedolaga.py
 import asyncio
 import json
 import os
+import sys
 
 import asyncpg
 
@@ -17,6 +18,59 @@ TARGET = os.environ["DATABASE_URL"].replace("+asyncpg", "")
 def ticket_status(s):
     s = (s or "").lower()
     return "closed" if s == "closed" else ("answered" if s == "answered" else "open")
+
+
+async def legal(src, dst):
+    """Documents and consent log. Texts already edited in the new cabinet are kept."""
+    for key, q in (("legal_terms", "select content from service_rules where is_active and language='ru' order by id desc limit 1"),
+                   ("legal_privacy", "select content from privacy_policies where is_enabled and language='ru' order by id desc limit 1")):
+        text = await src.fetchval(q)
+        if text:
+            await dst.execute("insert into settings (key, value) values ($1, $2::jsonb) on conflict do nothing", key, json.dumps(text, ensure_ascii=False))
+    n = 0
+    for r in await src.fetch("select user_id, document, source, accepted_at from legal_consents"):
+        res = await dst.execute("""insert into legal_consents (user_id, document, source, accepted_at)
+            select $1, $2, $3, $4 where exists (select 1 from users where id=$1) on conflict do nothing""",
+            r["user_id"], r["document"], r["source"][:32], r["accepted_at"])
+        n += int(res.split()[-1])
+    return n
+
+
+async def promo_and_referrals(src, dst):
+    """Discount groups, who invited whom, referral codes (old links keep working) and the earnings history."""
+    for g in await src.fetch("select id, name, period_discounts, is_default from promo_groups"):
+        d = g["period_discounts"]
+        d = json.loads(d) if isinstance(d, str) else d
+        await dst.execute("""insert into promo_groups (id, name, discounts, is_default) values ($1,$2,$3::jsonb,$4)
+            on conflict (id) do update set name=excluded.name, discounts=excluded.discounts, is_default=excluded.is_default""",
+            g["id"], g["name"], json.dumps(d or {}), g["is_default"])
+    # effective group = highest priority among the assigned ones, as Bedolaga picks it
+    rows = await src.fetch("""select u.id, u.referral_code, u.referred_by_id, u.referral_commission_percent, u.has_made_first_topup,
+          coalesce((select g.id from user_promo_groups x join promo_groups g on g.id=x.promo_group_id
+                    where x.user_id=u.id order by g.priority desc, g.id desc limit 1), u.promo_group_id) as grp from users u""")
+    for r in rows:
+        await dst.execute("""update users set referral_code=$2, referred_by_id=$3, referral_percent=$4,
+            first_topup_done=$5, promo_group_id=$6 where id=$1""", r["id"], r["referral_code"], r["referred_by_id"],
+            r["referral_commission_percent"], bool(r["has_made_first_topup"]), r["grp"])
+    for r in await src.fetch("select user_id, autopay_enabled, autopay_period_days from subscriptions"):
+        await dst.execute("update subscriptions set autopay=$2, autopay_days=$3 where user_id=$1", r["user_id"], bool(r["autopay_enabled"]), r["autopay_period_days"])
+    earn = await src.fetch("select id, user_id, referral_id, amount_kopeks, reason, created_at from referral_earnings where amount_kopeks > 0")
+    for r in earn:
+        await dst.execute("""insert into referral_earnings (legacy_id, user_id, referral_id, amount_kopeks, reason, created_at)
+            values ($1,$2,$3,$4,$5,$6) on conflict (legacy_id) do nothing""", *r.values())
+    await dst.execute("select setval(pg_get_serial_sequence('promo_groups','id'), greatest((select max(id) from promo_groups), 1))")
+
+
+async def promo_report(src, dst):
+    q = {"referred": ("select count(*) from users where referred_by_id is not null",) * 2,
+         "codes": ("select count(distinct referral_code) from users",) * 2,
+         "first_topup_done": ("select count(*) from users where has_made_first_topup", "select count(*) from users where first_topup_done"),
+         "autopay": ("select count(*) from subscriptions where autopay_enabled", "select count(*) from subscriptions where autopay"),
+         "earned_kopeks": ("select coalesce(sum(amount_kopeks),0)::bigint from referral_earnings",) * 2}
+    rep = {k: [await src.fetchval(a), await dst.fetchval(b)] for k, (a, b) in q.items()}
+    rep["groups"] = [dict(r) for r in await dst.fetch("""select g.id, g.name, g.discounts, count(u.id) as users
+        from promo_groups g left join users u on u.promo_group_id=g.id group by g.id order by g.id""")]
+    return rep
 
 
 async def main():
@@ -127,6 +181,15 @@ async def main():
                 r["media_file_id"], r["media_type"], r["created_at"])
         stats["ticket_messages"] = len(rows)
 
+        await promo_and_referrals(src, dst)
+        stats["consents"] = await legal(src, dst)
+
+        # sessions: apps keep the same refresh token, we store the same sha256
+        for r in await src.fetch("""select user_id, token_hash, expires_at, created_at from cabinet_refresh_tokens
+                                    where revoked_at is null and expires_at > now() and length(token_hash)=64"""):
+            await dst.execute("""insert into refresh_tokens (user_id, token_hash, expires_at, created_at, revoked)
+                values ($1,$2,$3,$4,false) on conflict (token_hash) do nothing""", *r.values())
+
         # keep sequences above imported ids
         for t in ("users", "subscriptions", "transactions", "payments", "tickets", "ticket_messages", "tariffs"):
             await dst.execute(f"select setval(pg_get_serial_sequence('{t}','id'), greatest((select max(id) from {t}), 1))")
@@ -141,8 +204,18 @@ async def main():
         "tariffs": [dict(r) for r in await dst.fetch("select id, name, prices, device_limit, squads, trial_available from tariffs order by id")],
         "users_with_panel_id": await dst.fetchval("select count(*) from users where panel_id is not null"),
     }
+    rep["promo_referral_legacy_vs_new"] = await promo_report(src, dst)
     print(json.dumps({"imported": stats, "check": rep}, ensure_ascii=False, default=str, indent=1))
 
 
+async def extras_only():
+    src, dst = await asyncpg.connect(LEGACY), await asyncpg.connect(TARGET)
+    async with dst.transaction():
+        print("consents imported:", await legal(src, dst))
+        await promo_and_referrals(src, dst)
+    print(json.dumps(await promo_report(src, dst), ensure_ascii=False))
+    print([dict(r) for r in await dst.fetch("select key, length(value #>> '{}') as chars from settings where key like 'legal_%'")])
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(extras_only() if "--extras-only" in sys.argv else main())

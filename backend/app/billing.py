@@ -6,9 +6,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import notify
+from . import notify, referral
 from .config import settings
-from .models import Payment, Subscription, Tariff, Transaction, User
+from .models import Payment, PromoGroup, Subscription, Tariff, Transaction, User
 from .remnawave import panel
 
 log = logging.getLogger("billing")
@@ -24,7 +24,31 @@ def rub(k: int) -> str:
 
 
 async def lock_user(s: AsyncSession, user_id: int) -> User:
-    return await s.scalar(select(User).where(User.id == user_id).with_for_update())
+    return await s.scalar(select(User).where(User.id == user_id).with_for_update()
+                          .execution_options(populate_existing=True))
+
+
+async def promo_group(s: AsyncSession, user: User) -> PromoGroup | None:
+    g = await s.get(PromoGroup, user.promo_group_id) if user.promo_group_id else None
+    return g or await s.scalar(select(PromoGroup).where(PromoGroup.is_default).limit(1))
+
+
+def price_for(tariff: Tariff, days: int, group: PromoGroup | None) -> tuple[int | None, int]:
+    """(price with the group discount, percent); rounding as in Bedolaga."""
+    full = (tariff.prices or {}).get(str(days))
+    if full is None:
+        return None, 0
+    pct = max(0, min(100, int(((group.discounts if group else None) or {}).get(str(days), 0))))
+    return full - full * pct // 100, pct
+
+
+async def autopay_quote(s: AsyncSession, user: User, sub: Subscription) -> tuple[int, int] | None:
+    """(days, price) of the next automatic renewal, None if the tariff can't be renewed."""
+    tariff = await s.get(Tariff, sub.tariff_id) if sub.tariff_id else None
+    if not tariff or not tariff.is_active or not tariff.prices:
+        return None
+    days = sub.autopay_days if str(sub.autopay_days) in tariff.prices else min(int(d) for d in tariff.prices)
+    return days, price_for(tariff, days, await promo_group(s, user))[0]
 
 
 async def push_to_panel(s: AsyncSession, user: User, sub: Subscription):
@@ -70,20 +94,25 @@ def _apply(sub: Subscription | None, user: User, tariff: Tariff, days: int, tria
     return sub
 
 
-async def buy_from_balance(s: AsyncSession, user_id: int, tariff_id: int, days: int) -> Subscription:
+async def buy_from_balance(s: AsyncSession, user_id: int, tariff_id: int, days: int,
+                           expect_end: datetime | None = None) -> Subscription:
+    """expect_end is set by autopay: if the user renewed by hand meanwhile, do not charge again."""
     user = await lock_user(s, user_id)
     tariff = await s.get(Tariff, tariff_id)
     if not tariff or not tariff.is_active:
         raise HTTPException(404, "tariff not found")
-    price = (tariff.prices or {}).get(str(days))
+    price, _ = price_for(tariff, days, await promo_group(s, user))
     if price is None:
         raise HTTPException(400, "period not available")
     if user.balance_kopeks < price:
         raise HTTPException(402, "insufficient balance")
-    sub = await s.scalar(select(Subscription).where(Subscription.user_id == user.id))
+    sub = await s.scalar(select(Subscription).where(Subscription.user_id == user.id)
+                         .execution_options(populate_existing=True))
+    if expect_end and sub.end_date != expect_end:
+        raise HTTPException(409, "already renewed")
     user.balance_kopeks -= price
     s.add(Transaction(user_id=user.id, type="subscription_payment", amount_kopeks=-price,
-                      description=f"{tariff.name}, {days} дн.", completed_at=now()))
+                      description=f"{'Автопродление: ' if expect_end else ''}{tariff.name}, {days} дн.", completed_at=now()))
     sub = _apply(sub, user, tariff, days, trial=False)
     s.add(sub)
     await s.flush()
@@ -121,7 +150,9 @@ async def start_trial(s: AsyncSession, user_id: int, tariff_id: int) -> Subscrip
 
 async def credit_payment(s: AsyncSession, payment_id: int, callback: dict | None = None) -> bool:
     """Idempotent: credits a confirmed payment once, then runs the deferred purchase if any."""
-    p = await s.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
+    # populate_existing: the caller may hold a copy read before the lock, and a stale is_paid would credit twice
+    p = await s.scalar(select(Payment).where(Payment.id == payment_id).with_for_update()
+                       .execution_options(populate_existing=True))
     if not p or p.is_paid:
         return False
     user = await lock_user(s, p.user_id)
@@ -134,9 +165,12 @@ async def credit_payment(s: AsyncSession, payment_id: int, callback: dict | None
     await s.flush()
     p.transaction_id = tx.id
     user.balance_kopeks += p.amount_kopeks
+    bonuses = await referral.reward(s, user, p.amount_kopeks, now())
     await s.commit()
     await notify.to_user(user, f"💰 Баланс пополнен на <b>{rub(p.amount_kopeks)}</b>.")
     await notify.to_admins(f"💰 Оплата {rub(p.amount_kopeks)} — {notify.who(user)}")
+    for to, k, why in bonuses:
+        await notify.to_user(to, f"🎁 Бонус <b>{rub(k)}</b> {why}. Деньги уже на балансе.", notify.app_button())
     want = (p.payload or {}).get("buy")
     if want:
         try:

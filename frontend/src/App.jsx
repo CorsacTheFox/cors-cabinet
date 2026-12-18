@@ -9,6 +9,9 @@ import Connect from './pages/Instructions.jsx'
 import Support, { NewTicket, TicketView } from './pages/Support.jsx'
 import Balance, { PaymentResult } from './pages/Balance.jsx'
 import Profile from './pages/Profile.jsx'
+import Referral from './pages/Referral.jsx'
+import { Consent, Legal } from './pages/Legal.jsx'
+import Backdrop from './Backdrop.jsx'
 const Admin = lazy(() => import('./pages/Admin.jsx'))
 
 const Ctx = createContext(null)
@@ -18,7 +21,9 @@ const Nav = ({ me }) => <nav className="nav" aria-label="Разделы">
   <div className="brand"><Logo />Cors.Connect</div>
   <NavLink to="/" end><Icon n="home" />Главная</NavLink>
   <NavLink to="/tariffs"><Icon n="plans" />Тарифы</NavLink>
+  <NavLink to="/balance" className="wide"><Icon n="plus" />Баланс</NavLink>
   <NavLink to="/instructions"><Icon n="link" />Подключить</NavLink>
+  <NavLink to="/referral" className="wide"><Icon n="gift" />Пригласить друга</NavLink>
   <NavLink to="/support"><Icon n="chat" />Поддержка</NavLink>
   {me.is_admin && <NavLink to="/admin" className="wide"><Icon n="admin" />Управление</NavLink>}
   <NavLink to="/profile" className="wide end"><Icon n="user" />Профиль</NavLink>
@@ -38,15 +43,16 @@ export default function App() {
   }
   useEffect(() => { boot() }, [])
   if (me === undefined) return <div className="auth"><header><Logo size={64} />{err ? <><h1>Не удалось открыть кабинет</h1><p className="muted">{err}</p><button className="btn" onClick={boot}>Повторить</button></> : <p className="muted" role="status">Открываем кабинет…</p>}</header></div>
-  return <Ctx.Provider value={{ me, reload }}><ToastHost><div className={'shell' + (me ? ' in' : '')}>
-    {me && <Nav me={me} />}
+  return <Ctx.Provider value={{ me, reload }}><ToastHost><Backdrop /><div className={'shell' + (me?.terms_accepted ? ' in' : '')}>
+    {me?.terms_accepted && <Nav me={me} />}
     <Suspense fallback={null}><Routes>
       <Route path="/auth/oauth/callback" element={<OAuthCallback onDone={reload} />} />
       <Route path="/payment/:result" element={<PaymentResult />} />
-      {!me ? <Route path="*" element={<Login onDone={reload} />} /> : <>
+      <Route path="/terms" element={<Legal doc="terms" />} /><Route path="/privacy" element={<Legal doc="privacy" />} />
+      {!me ? <Route path="*" element={<Login onDone={reload} />} /> : !me.terms_accepted ? <Route path="*" element={<Consent />} /> : <>
         <Route path="/" element={<Home />} /><Route path="/tariffs" element={<Tariffs />} /><Route path="/instructions" element={<Connect />} />
         <Route path="/support" element={<Support />} /><Route path="/support/new" element={<NewTicket />} /><Route path="/support/:id" element={<TicketView />} />
-        <Route path="/balance" element={<Balance />} /><Route path="/profile" element={<Profile />} />
+        <Route path="/balance" element={<Balance />} /><Route path="/profile" element={<Profile />} /><Route path="/referral" element={<Referral />} />
         {me.is_admin && <Route path="/admin/*" element={<Admin />} />}
         <Route path="*" element={<Navigate to="/" replace />} /></>}
     </Routes></Suspense>

@@ -20,7 +20,7 @@ const PLATFORMS = [
 ]
 const guess = () => { const u = navigator.userAgent; return /android/i.test(u) ? 'android' : /iphone|ipad|ipod/i.test(u) || (/mac/i.test(u) && navigator.maxTouchPoints > 1) ? 'ios' : /mac/i.test(u) ? 'macos' : /linux|x11/i.test(u) ? 'linux' : 'windows' }
 
-function Qr({ url, onClose }) {
+export function Qr({ url, onClose }) {
   const [src, setSrc] = useState(''); const copy = useCopy()
   useEffect(() => { QRCode.toDataURL(url, { margin: 2, width: 520 }).then(setSrc) }, [url])
   return <Sheet title="Подключить другое устройство" onClose={onClose}><p className="muted">Отсканируйте код в приложении на том устройстве. Не показывайте его посторонним: по нему работает ваша подписка.</p>

@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import '@fontsource-variable/onest'
 import './style.css'
 import App from './App.jsx'
-import { initTelegram } from './api.js'
+import { initTelegram, setTheme, theme } from './api.js'
 
+setTheme(theme)
 initTelegram().finally(() => createRoot(document.getElementById('root')).render(<BrowserRouter><App /></BrowserRouter>))
