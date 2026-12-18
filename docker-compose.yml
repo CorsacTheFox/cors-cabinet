@@ -1,0 +1,36 @@
+name: cors-cabinet
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cabinet
+      POSTGRES_USER: cabinet
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cabinet -d cabinet"]
+      interval: 10s
+      retries: 10
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://cabinet:${DB_PASSWORD}@db:5432/cabinet
+      LEGACY_DSN: postgresql://cabinet:${DB_PASSWORD}@db:5432/legacy
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [internal, caddy]
+
+volumes:
+  db:
+
+networks:
+  internal:
+  caddy:
+    external: true
+    name: remnawave-network
