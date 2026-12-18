@@ -10,6 +10,10 @@ from ..db import get_session
 from ..models import Broadcast, Payment, Setting, Subscription, Tariff, Ticket, TicketMessage, Transaction, User
 from ..security import admin_user
 
+def row(o) -> dict:
+    return {c.key: getattr(o, c.key) for c in o.__table__.columns}
+
+
 r = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_user)])
 
 
@@ -113,7 +117,7 @@ class TariffIn(BaseModel):
 
 @r.get("/tariffs")
 async def tariffs(s: AsyncSession = Depends(get_session)):
-    return (await s.scalars(select(Tariff).order_by(Tariff.sort, Tariff.id))).all()
+    return [row(t) for t in (await s.scalars(select(Tariff).order_by(Tariff.sort, Tariff.id))).all()]
 
 
 @r.post("/tariffs")
@@ -121,7 +125,7 @@ async def tariff_create(body: TariffIn, s: AsyncSession = Depends(get_session)):
     t = Tariff(**body.model_dump())
     s.add(t)
     await s.commit()
-    return t
+    return row(t)
 
 
 @r.put("/tariffs/{tid}")
@@ -132,7 +136,7 @@ async def tariff_update(tid: int, body: TariffIn, s: AsyncSession = Depends(get_
     for k, v in body.model_dump().items():
         setattr(t, k, v)
     await s.commit()
-    return t
+    return row(t)
 
 
 # ---------- payments ----------
@@ -212,7 +216,7 @@ async def broadcast(body: BroadcastIn, bg: BackgroundTasks, s: AsyncSession = De
 
 @r.get("/broadcasts")
 async def broadcasts(s: AsyncSession = Depends(get_session)):
-    return (await s.scalars(select(Broadcast).order_by(Broadcast.id.desc()).limit(50))).all()
+    return [row(b) for b in (await s.scalars(select(Broadcast).order_by(Broadcast.id.desc()).limit(50))).all()]
 
 
 # ---------- settings (instructions etc.) ----------

@@ -1,0 +1,19 @@
+{
+ "name": "cors-cabinet-web",
+ "private": true,
+ "type": "module",
+ "scripts": {
+  "dev": "vite",
+  "build": "vite build"
+ },
+ "dependencies": {
+  "react": "^18.3.1",
+  "react-dom": "^18.3.1",
+  "react-router-dom": "^6.28.0",
+  "qrcode": "^1.5.4"
+ },
+ "devDependencies": {
+  "vite": "^5.4.11",
+  "@vitejs/plugin-react": "^4.3.4"
+ }
+}

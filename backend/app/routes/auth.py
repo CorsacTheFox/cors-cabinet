@@ -39,6 +39,12 @@ async def user_by_telegram(s: AsyncSession, tg: dict) -> User:
     return u
 
 
+@r.get("/config")
+async def auth_config():
+    me = await notify.bot.me() if notify.bot else None
+    return {"bot_username": me.username if me else None, "google": bool(settings.OAUTH_GOOGLE_CLIENT_ID)}
+
+
 # ---------- Telegram ----------
 class InitData(BaseModel):
     init_data: str

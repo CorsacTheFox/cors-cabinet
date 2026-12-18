@@ -26,6 +26,11 @@ services:
       db: { condition: service_healthy }
     networks: [internal, caddy]
 
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    networks: [caddy]
+
 volumes:
   db:
 

@@ -1,0 +1,43 @@
+:root {
+  --bg: var(--tg-theme-bg-color, #0f1115); --card: var(--tg-theme-secondary-bg-color, #181b22);
+  --text: var(--tg-theme-text-color, #e8eaf0); --hint: var(--tg-theme-hint-color, #8a90a0);
+  --accent: var(--tg-theme-button-color, #4f7cff); --accent-text: var(--tg-theme-button-text-color, #fff);
+  --ok: #2fbf71; --bad: #e5484d; --warn: #f5a524; --radius: 14px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); text-decoration: none }
+.wrap { max-width: 720px; margin: 0 auto; padding: 16px 16px 90px }
+.card { background: var(--card); border-radius: var(--radius); padding: 16px; margin-bottom: 12px }
+h1 { font-size: 22px; margin: 4px 0 14px } h2 { font-size: 17px; margin: 0 0 10px }
+.hint { color: var(--hint); font-size: 13px }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.between { justify-content: space-between }
+.btn { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 10px; padding: 11px 16px; font-size: 15px; cursor: pointer; font-weight: 600 }
+.btn.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent) }
+.btn.small { padding: 6px 10px; font-size: 13px }
+.btn.danger { background: var(--bad) }
+.btn:disabled { opacity: .5; cursor: default }
+.btn.block { width: 100% }
+input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid #2a2f3a; border-radius: 10px; padding: 10px 12px; font: inherit; margin-bottom: 10px }
+textarea { min-height: 100px; resize: vertical }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600 }
+.badge.ok { background: #2fbf7122; color: var(--ok) } .badge.bad { background: #e5484d22; color: var(--bad) } .badge.warn { background: #f5a52422; color: var(--warn) }
+.err { color: var(--bad); margin: 6px 0 } .okmsg { color: var(--ok); margin: 6px 0 }
+.nav { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card); display: flex; justify-content: space-around; padding: 8px 4px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #ffffff10; z-index: 5 }
+.nav a { color: var(--hint); font-size: 12px; text-align: center; flex: 1 } .nav a.active { color: var(--accent) }
+.nav .ico { font-size: 20px; display: block }
+.periods { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 10px 0 }
+.period { border: 1px solid #2a2f3a; border-radius: 12px; padding: 10px; cursor: pointer; text-align: center }
+.period.sel { border-color: var(--accent); background: #4f7cff18 }
+.period b { display: block; font-size: 16px }
+.msg { padding: 10px 12px; border-radius: 12px; margin: 6px 0; max-width: 85%; white-space: pre-wrap; word-break: break-word }
+.msg.me { background: var(--accent); color: var(--accent-text); margin-left: auto } .msg.them { background: var(--bg) }
+.link { word-break: break-all; font-family: ui-monospace, monospace; font-size: 12px; background: var(--bg); padding: 10px; border-radius: 10px }
+table { width: 100%; border-collapse: collapse; font-size: 13px } td, th { padding: 6px 4px; border-bottom: 1px solid #ffffff10; text-align: left }
+.tabs { display: flex; gap: 6px; margin-bottom: 12px; overflow-x: auto } .tabs button { white-space: nowrap }
+.stat { font-size: 22px; font-weight: 700 } .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px }
+.bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin-top: 8px } .bars div { background: var(--accent); flex: 1; border-radius: 3px 3px 0 0; min-height: 2px }
+.steps { padding-left: 20px } .steps li { margin: 6px 0 }
+.center { text-align: center }
