@@ -1,67 +1,50 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
-import QRCode from 'qrcode'
 import { useMe } from '../App.jsx'
-import { api, date, gb, logout, rub, inTelegram, tg } from '../api.js'
+import { api, day, days, gb, plural, rub } from '../api.js'
+import { Confirm, Icon, Page, Ring, useLoad, useToast } from '../ui.jsx'
 
-function SubLink({ url }) {
-  const [qr, setQr] = useState(''); const [copied, setCopied] = useState(false); const [show, setShow] = useState(false)
-  useEffect(() => { if (url) QRCode.toDataURL(url, { margin: 1, width: 220 }).then(setQr) }, [url])
-  const copy = async () => { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500) }
-  return <div>
-    <div className="row" style={{ marginTop: 10 }}>
-      <button className="btn" onClick={copy}>{copied ? 'Скопировано ✓' : 'Скопировать ссылку'}</button>
-      <button className="btn ghost" onClick={() => setShow(!show)}>{show ? 'Скрыть QR' : 'QR-код'}</button>
-      <a className="btn ghost" href={'happ://add/' + url}>Открыть в Happ</a>
-    </div>
-    {show && qr && <div className="center" style={{ marginTop: 12 }}><img src={qr} alt="QR" style={{ borderRadius: 10, background: '#fff', padding: 6 }} /></div>}
-  </div>
+function Hero({ me }) {
+  const s = me.subscription
+  if (!s) return <section className="hero"><Ring value={0} label="Подписки нет"><b>0</b><span>дней</span></Ring>
+    <div className="hero-body"><div><h2>{me.trial_available ? 'Попробуйте бесплатно' : 'Подписки пока нет'}</h2><p>{me.trial_available ? 'Включите пробный период, оплата не нужна.' : 'Выберите тариф, и ссылка для подключения появится здесь.'}</p></div>
+      <div className="actions"><Link className="btn white" to="/tariffs">{me.trial_available ? 'Начать' : 'Выбрать тариф'}</Link></div></div></section>
+  const ms = new Date(s.end_date) - Date.now(), active = s.status === 'active' && ms > 0
+  const hours = Math.max(1, Math.floor(ms / 36e5)), left = Math.floor(ms / 864e5), inHours = active && left < 1
+  const n = active ? (inHours ? hours : left) : 0
+  const unit = inHours ? plural(n, 'час', 'часа', 'часов') : plural(n, 'день', 'дня', 'дней')
+  const part = active ? Math.min(1, ms / Math.max(1, new Date(s.end_date) - new Date(s.start_date))) : 0
+  const soon = active && left < 4
+  return <section className={'hero' + (active ? '' : ' off')}>
+    <Ring value={part} label={active ? 'Осталось ' + n + ' ' + unit : 'Подписка закончилась'}><b>{n}</b><span>{unit}</span></Ring>
+    <div className="hero-body"><div><h2>{active ? (soon ? 'Подписка скоро закончится' : 'Подписка активна') : 'Подписка закончилась'}</h2>
+      <p>{[s.tariff_name, s.is_trial && 'пробный период'].filter(Boolean).join(', ')}{s.tariff_name || s.is_trial ? ' · ' : ''}{active ? 'до ' : ''}{day(s.end_date)}</p></div>
+      <div className="actions">{!active ? <Link className="btn white" to="/tariffs">Возобновить</Link>
+        : soon ? <><Link className="btn white" to="/tariffs">Продлить</Link><Link className="btn glass" to="/instructions">Подключить</Link></>
+          : <><Link className="btn white" to="/instructions">Подключить</Link><Link className="btn glass" to="/tariffs">Продлить</Link></>}</div></div>
+  </section>
 }
 
 function Devices({ limit }) {
-  const [list, setList] = useState(null); const [err, setErr] = useState('')
-  const load = () => api('GET', '/subscription/devices').then(d => setList(d.devices)).catch(e => setErr(e.message))
-  useEffect(() => { load() }, [])
-  const del = async h => { if (!confirm('Отвязать устройство?')) return; try { await api('DELETE', '/subscription/devices/' + encodeURIComponent(h)); load() } catch (e) { setErr(e.message) } }
-  return <div className="card">
-    <h2>Устройства {list && <span className="hint">{list.length} из {limit}</span>}</h2>
-    {err && <div className="err">{err}</div>}
-    {list?.length === 0 && <div className="hint">Пока ни одного устройства не подключено.</div>}
-    {list?.map(d => <div key={d.hwid} className="row between" style={{ padding: '6px 0' }}>
-      <div>{d.model || d.platform || 'Устройство'} <span className="hint">{d.platform} {d.os} · {d.app}</span></div>
-      <button className="btn small ghost" onClick={() => del(d.hwid)}>Отвязать</button>
-    </div>)}
-  </div>
+  const q = useLoad(() => api('GET', '/subscription/devices')); const [del, setDel] = useState(null); const toast = useToast()
+  const name = d => d.model || d.platform || 'Устройство'
+  if (!q.data && !q.err) return null
+  const list = q.data?.devices || []
+  return <><div className="sec"><h2>Устройства</h2>{q.data && <span className="muted num">{list.length} из {limit}</span>}</div>
+    <div className="rows">{q.err && <div className="row"><span className="grow muted">Список устройств сейчас недоступен.</span><button className="btn quiet sm" onClick={q.load}>Повторить</button></div>}
+      {q.data && !list.length && <Link className="row" to="/instructions"><i className="glyph"><Icon n="plus" /></i><span><b>Подключите первое устройство</b><small>Телефон, компьютер или телевизор</small></span><Icon n="right" size={18} /></Link>}
+      {list.map(d => <div className="row" key={d.hwid}><i className="glyph"><Icon n={/ios|android/i.test(d.platform || '') ? 'phone' : 'laptop'} /></i><span><b>{name(d)}</b><small>{[d.platform, d.os].filter(Boolean).join(' ')}{d.app ? ' · ' + d.app : ''}</small></span><button className="icon-btn" aria-label={'Отвязать ' + name(d)} onClick={() => setDel(d)}><Icon n="close" size={18} /></button></div>)}</div>
+    {del && <Confirm title={'Отвязать ' + name(del) + '?'} text="Место освободится для другого устройства. Если на этом обновить подписку, оно подключится снова." action="Отвязать" danger onClose={() => setDel(null)}
+      onYes={async () => { try { await api('DELETE', '/subscription/devices/' + encodeURIComponent(del.hwid)); toast('Устройство отвязано'); q.load() } catch (e) { toast(e.message, true) } setDel(null) }} />}</>
 }
 
 export default function Home() {
-  const { me, reload } = useMe()
-  const s = me.subscription
-  const active = s?.status === 'active'
-  const left = s ? Math.max(0, Math.ceil((new Date(s.end_date) - Date.now()) / 864e5)) : 0
-  return <div className="wrap">
-    <div className="row between"><h1>Привет{me.first_name ? ', ' + me.first_name : ''}!</h1>
-      {!inTelegram && <a href="#" className="hint" onClick={e => { e.preventDefault(); logout(); location.href = '/' }}>Выйти</a>}</div>
-    <div className="card">
-      <div className="row between"><h2>Подписка</h2>{s && <span className={'badge ' + (active ? (left <= 3 ? 'warn' : 'ok') : 'bad')}>{active ? 'активна' : 'истекла'}</span>}</div>
-      {!s && <><div className="hint">Подписки пока нет.</div>
-        <div className="row" style={{ marginTop: 10 }}><Link className="btn" to="/tariffs">{me.trial_available ? 'Попробовать бесплатно или купить' : 'Выбрать тариф'}</Link></div></>}
-      {s && <>
-        <div>{s.tariff_name || 'Тариф'}{s.is_trial ? ' (пробный)' : ''}</div>
-        <div className="hint">{active ? 'До ' + date(s.end_date) + ' · осталось ' + left + ' дн.' : 'Закончилась ' + date(s.end_date)}</div>
-        <div className="hint">Трафик: {gb(s.traffic_used_bytes)}{s.traffic_limit_gb ? ' из ' + s.traffic_limit_gb + ' ГБ' : ' (без лимита)'}</div>
-        <div className="row" style={{ marginTop: 10 }}><Link className="btn" to="/tariffs">{active ? 'Продлить' : 'Возобновить'}</Link><Link className="btn ghost" to="/instructions">Как подключить</Link></div>
-        {s.subscription_url && active && <SubLink url={s.subscription_url} />}
-      </>}
-    </div>
-    <div className="card row between">
-      <div><h2 style={{ margin: 0 }}>Баланс</h2><div className="stat">{rub(me.balance_kopeks)}</div></div>
-      <Link className="btn ghost" to="/balance">Пополнить / история</Link>
-    </div>
+  const { me } = useMe(); const s = me.subscription
+  const used = s?.traffic_limit_gb ? Math.min(100, s.traffic_used_bytes / (s.traffic_limit_gb * 1024 ** 3) * 100) : 0
+  return <Page title={me.first_name ? 'Привет, ' + me.first_name : 'Главная'} action={<span className="actions only-phone" style={{ flexWrap: 'nowrap' }}>{me.is_admin && <Link className="icon-btn" to="/admin" aria-label="Управление"><Icon n="admin" /></Link>}<Link className="icon-btn" to="/profile" aria-label="Профиль"><Icon n="user" /></Link></span>}>
+    <Hero me={me} />
+    {s?.traffic_limit_gb > 0 && <div className="card"><div className="sum"><b>Трафик за месяц</b><span className="num muted">{gb(s.traffic_used_bytes)} из {s.traffic_limit_gb} ГБ</span></div><div className="meter"><i style={{ width: used + '%' }} /></div></div>}
+    <div className="rows"><Link className="row" to="/balance"><span className="grow"><small>Баланс</small><b className="num" style={{ fontSize: 20 }}>{rub(me.balance_kopeks)}</b></span><span className="btn quiet sm">Пополнить</span></Link></div>
     {s && <Devices limit={s.device_limit} />}
-    <div className="card row between">
-      <div>Напоминания об окончании подписки</div>
-      <button className="btn small ghost" onClick={async () => { await api('PATCH', '/me', { notify_reminders: !me.notify_reminders }); reload() }}>{me.notify_reminders ? 'Вкл' : 'Выкл'}</button>
-    </div>
-  </div>
+  </Page>
 }

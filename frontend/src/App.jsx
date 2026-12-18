@@ -1,56 +1,54 @@
-import React, { useEffect, useState, createContext, useContext } from 'react'
-import { Routes, Route, NavLink, Navigate, useNavigate } from 'react-router-dom'
+import React, { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react'
+import { Navigate, NavLink, Route, Routes } from 'react-router-dom'
 import { api, hasSession, inTelegram, loginTelegramWebApp } from './api.js'
+import { Icon, Logo, ToastHost } from './ui.jsx'
 import Login, { OAuthCallback } from './pages/Login.jsx'
 import Home from './pages/Home.jsx'
 import Tariffs from './pages/Tariffs.jsx'
-import Instructions from './pages/Instructions.jsx'
-import Support, { TicketView, NewTicket } from './pages/Support.jsx'
+import Connect from './pages/Instructions.jsx'
+import Support, { NewTicket, TicketView } from './pages/Support.jsx'
 import Balance, { PaymentResult } from './pages/Balance.jsx'
-import Admin from './pages/Admin.jsx'
+import Profile from './pages/Profile.jsx'
+const Admin = lazy(() => import('./pages/Admin.jsx'))
 
-export const Ctx = createContext(null)
+const Ctx = createContext(null)
 export const useMe = () => useContext(Ctx)
+
+const Nav = ({ me }) => <nav className="nav" aria-label="Разделы">
+  <div className="brand"><Logo />Cors.Connect</div>
+  <NavLink to="/" end><Icon n="home" />Главная</NavLink>
+  <NavLink to="/tariffs"><Icon n="plans" />Тарифы</NavLink>
+  <NavLink to="/instructions"><Icon n="link" />Подключить</NavLink>
+  <NavLink to="/support"><Icon n="chat" />Поддержка</NavLink>
+  {me.is_admin && <NavLink to="/admin" className="wide"><Icon n="admin" />Управление</NavLink>}
+  <NavLink to="/profile" className="wide end"><Icon n="user" />Профиль</NavLink>
+</nav>
 
 export default function App() {
   const [me, setMe] = useState(undefined)
   const [err, setErr] = useState('')
   const reload = async () => {
-    try { setMe(await api('GET', '/me')) } catch (e) { setMe(null); if (e.status !== 401) setErr(e.message) }
+    try { setMe(await api('GET', '/me')); setErr('') } catch (e) { if (e.status === 401) setMe(null); else setErr(e.message) }
   }
-  useEffect(() => {
-    (async () => {
-      if (location.pathname.startsWith('/auth/oauth/callback')) { setMe(null); return }
-      if (inTelegram) { try { await loginTelegramWebApp() } catch (e) { setErr(e.message) } }
-      if (inTelegram || hasSession()) await reload(); else setMe(null)
-    })()
-  }, [])
-  if (me === undefined) return <div className="wrap center hint">Загрузка…</div>
-  return (
-    <Ctx.Provider value={{ me, reload, setMe }}>
-      {err && <div className="wrap err">{err}</div>}
-      <Routes>
-        <Route path="/auth/oauth/callback" element={<OAuthCallback onDone={reload} />} />
-        {!me ? <Route path="*" element={<Login onDone={reload} />} /> : <>
-          <Route path="/" element={<Home />} />
-          <Route path="/tariffs" element={<Tariffs />} />
-          <Route path="/instructions" element={<Instructions />} />
-          <Route path="/support" element={<Support />} />
-          <Route path="/support/new" element={<NewTicket />} />
-          <Route path="/support/:id" element={<TicketView />} />
-          <Route path="/balance" element={<Balance />} />
-          <Route path="/payment/:result" element={<PaymentResult />} />
-          {me.is_admin && <Route path="/admin/*" element={<Admin />} />}
-          <Route path="*" element={<Navigate to="/" />} />
-        </>}
-      </Routes>
-      {me && <nav className="nav">
-        <NavLink to="/" end><span className="ico">🏠</span>Главная</NavLink>
-        <NavLink to="/tariffs"><span className="ico">💎</span>Тарифы</NavLink>
-        <NavLink to="/instructions"><span className="ico">📖</span>Подключение</NavLink>
-        <NavLink to="/support"><span className="ico">💬</span>Поддержка</NavLink>
-        {me.is_admin && <NavLink to="/admin"><span className="ico">⚙️</span>Админ</NavLink>}
-      </nav>}
-    </Ctx.Provider>
-  )
+  const boot = async () => {
+    setErr('')
+    if (location.pathname === '/auth/oauth/callback') return setMe(null)
+    if (inTelegram) { try { await loginTelegramWebApp() } catch (e) { return setErr(e.message) } }
+    if (inTelegram || hasSession()) await reload(); else setMe(null)
+  }
+  useEffect(() => { boot() }, [])
+  if (me === undefined) return <div className="auth"><header><Logo size={64} />{err ? <><h1>Не удалось открыть кабинет</h1><p className="muted">{err}</p><button className="btn" onClick={boot}>Повторить</button></> : <p className="muted" role="status">Открываем кабинет…</p>}</header></div>
+  return <Ctx.Provider value={{ me, reload }}><ToastHost><div className={'shell' + (me ? ' in' : '')}>
+    {me && <Nav me={me} />}
+    <Suspense fallback={null}><Routes>
+      <Route path="/auth/oauth/callback" element={<OAuthCallback onDone={reload} />} />
+      <Route path="/payment/:result" element={<PaymentResult />} />
+      {!me ? <Route path="*" element={<Login onDone={reload} />} /> : <>
+        <Route path="/" element={<Home />} /><Route path="/tariffs" element={<Tariffs />} /><Route path="/instructions" element={<Connect />} />
+        <Route path="/support" element={<Support />} /><Route path="/support/new" element={<NewTicket />} /><Route path="/support/:id" element={<TicketView />} />
+        <Route path="/balance" element={<Balance />} /><Route path="/profile" element={<Profile />} />
+        {me.is_admin && <Route path="/admin/*" element={<Admin />} />}
+        <Route path="*" element={<Navigate to="/" replace />} /></>}
+    </Routes></Suspense>
+  </div></ToastHost></Ctx.Provider>
 }

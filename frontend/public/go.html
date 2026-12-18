@@ -1,0 +1,8 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Открываем приложение</title>
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:24px;text-align:center;background:light-dark(#f3f5fa,#0a0d16);color:light-dark(#0b1020,#eef1f8)}a{display:inline-block;background:#2f6bff;color:#fff;padding:14px 22px;border-radius:14px;text-decoration:none;font-weight:600}</style></head>
+<body><main><h1>Открываем приложение</h1><p id="t">Если ничего не произошло, нажмите кнопку. Приложение должно быть уже установлено.</p><a id="a" hidden>Открыть приложение</a></main>
+<script>
+var u='';try{u=decodeURIComponent(location.hash.slice(1))}catch(e){}
+if(/^(corsconnect|incy|happ):\/\/add\/https:\/\//.test(u)){var a=document.getElementById('a');a.href=u;a.hidden=false;location.href=u}
+else document.getElementById('t').textContent='Ссылка повреждена. Вернитесь в кабинет и попробуйте снова.'
+</script></body></html>

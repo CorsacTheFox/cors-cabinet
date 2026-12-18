@@ -3,7 +3,7 @@ import logging
 
 from aiogram import Dispatcher, F
 from aiogram.filters import CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import and_, select
 
 from . import kv, notify
@@ -41,12 +41,28 @@ async def start(m: Message, command: CommandObject):
         if st is None:
             await m.answer("Ссылка для входа устарела. Запросите вход заново в приложении.")
             return
-        kv.put(key, {"user_id": u.id}, 300)
-        await m.answer("✅ Вход подтверждён, можно вернуться в приложение.")
+        await m.answer("Войти в кабинет Cors.Connect?\n\nПодтверждайте, только если вы сами только что нажали "
+                       "«Войти через Telegram». Если ссылку вам прислали, не нажимайте.",
+                       reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                           InlineKeyboardButton(text="Войти", callback_data=f"login:{arg[6:]}")]]))
         return
     await m.answer("Привет! Здесь можно купить или продлить подписку, посмотреть инструкции по подключению "
                    "и написать в поддержку.\n\nЧтобы задать вопрос, просто напишите сообщение в этот чат.",
                    reply_markup=notify.app_button())
+
+
+@dp.callback_query(F.data.startswith("login:"))
+async def confirm_login(c: CallbackQuery):
+    key = f"dl:{c.data[6:]}"
+    if kv.get(key) is None:
+        await c.message.edit_text("Ссылка для входа устарела. Запросите вход заново.")
+        return await c.answer()
+    async with Session() as s:
+        uid = await s.scalar(select(User.id).where(User.telegram_id == c.from_user.id))
+    if uid:
+        kv.put(key, {"user_id": uid}, 300)
+        await c.message.edit_text("✅ Вход подтверждён. Вернитесь на страницу кабинета.")
+    await c.answer()
 
 
 @dp.message(F.reply_to_message, F.from_user.id.in_(set(settings.admin_ids)))
