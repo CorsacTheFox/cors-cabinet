@@ -1,0 +1,225 @@
+from datetime import timedelta
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import cast, func, or_, select, String
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import billing, notify, scheduler
+from ..db import get_session
+from ..models import Broadcast, Payment, Setting, Subscription, Tariff, Ticket, TicketMessage, Transaction, User
+from ..security import admin_user
+
+r = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_user)])
+
+
+@r.get("/stats")
+async def stats(days: int = 30, s: AsyncSession = Depends(get_session)):
+    now = billing.now()
+    since = now - timedelta(days=days)
+    day = func.date_trunc("day", Transaction.created_at)
+    income = (await s.execute(select(day.label("d"), func.sum(Transaction.amount_kopeks))
+                              .where(Transaction.type == "deposit", Transaction.created_at >= since)
+                              .group_by("d").order_by("d"))).all()
+    uday = func.date_trunc("day", User.created_at)
+    signups = (await s.execute(select(uday.label("d"), func.count()).where(User.created_at >= since)
+                               .group_by("d").order_by("d"))).all()
+    active = await s.scalar(select(func.count()).select_from(Subscription)
+                            .where(Subscription.status == "active", Subscription.end_date > now))
+    by_tariff = (await s.execute(select(Tariff.name, func.count()).join(Subscription, Subscription.tariff_id == Tariff.id)
+                                 .where(Subscription.status == "active", Subscription.end_date > now)
+                                 .group_by(Tariff.name))).all()
+    paid_users = await s.scalar(select(func.count(func.distinct(Transaction.user_id))).where(Transaction.type == "deposit"))
+    return {
+        "users_total": await s.scalar(select(func.count()).select_from(User)),
+        "users_paid": paid_users,
+        "active_subscriptions": active,
+        "trials_active": await s.scalar(select(func.count()).select_from(Subscription).where(
+            Subscription.is_trial, Subscription.status == "active", Subscription.end_date > now)),
+        "expiring_3d": await s.scalar(select(func.count()).select_from(Subscription).where(
+            Subscription.status == "active", Subscription.end_date < now + timedelta(days=3))),
+        "income_period_kopeks": sum(x[1] for x in income),
+        "balances_total_kopeks": await s.scalar(select(func.coalesce(func.sum(User.balance_kopeks), 0))),
+        "open_tickets": await s.scalar(select(func.count()).select_from(Ticket).where(Ticket.status == "open")),
+        "income_by_day": [{"date": d.date().isoformat(), "kopeks": v} for d, v in income],
+        "signups_by_day": [{"date": d.date().isoformat(), "count": v} for d, v in signups],
+        "active_by_tariff": [{"tariff": n, "count": c} for n, c in by_tariff],
+    }
+
+
+@r.get("/users")
+async def users(q: str = "", page: int = 1, s: AsyncSession = Depends(get_session)):
+    st = select(User, Subscription).outerjoin(Subscription, Subscription.user_id == User.id)
+    if q:
+        like = f"%{q.lower()}%"
+        st = st.where(or_(func.lower(User.username).like(like), func.lower(User.email).like(like),
+                          cast(User.telegram_id, String).like(like), cast(User.id, String) == q,
+                          func.lower(User.first_name).like(like)))
+    rows = (await s.execute(st.order_by(User.id.desc()).offset((page - 1) * 50).limit(50))).all()
+    return [{"id": u.id, "telegram_id": u.telegram_id, "username": u.username, "first_name": u.first_name,
+             "email": u.email, "balance_kopeks": u.balance_kopeks, "status": u.status, "panel_id": u.panel_id,
+             "created_at": u.created_at, "bot_blocked": u.bot_blocked, "allow_remnawave_writes": u.allow_remnawave_writes,
+             "subscription": None if not sub else {"tariff_id": sub.tariff_id, "end_date": sub.end_date,
+                                                   "status": sub.status, "is_trial": sub.is_trial}}
+            for u, sub in rows]
+
+
+class UserPatch(BaseModel):
+    balance_delta_kopeks: int | None = None
+    comment: str | None = None
+    extend_days: int | None = None
+    status: str | None = None
+    allow_remnawave_writes: bool | None = None
+
+
+@r.patch("/users/{uid}")
+async def user_patch(uid: int, body: UserPatch, s: AsyncSession = Depends(get_session)):
+    u = await billing.lock_user(s, uid)
+    if not u:
+        raise HTTPException(404)
+    if body.balance_delta_kopeks:
+        u.balance_kopeks += body.balance_delta_kopeks
+        s.add(Transaction(user_id=u.id, type="manual", amount_kopeks=body.balance_delta_kopeks,
+                          description=body.comment or "Корректировка администратором", completed_at=billing.now()))
+    if body.status in ("active", "blocked"):
+        u.status = body.status
+    if body.allow_remnawave_writes is not None:
+        u.allow_remnawave_writes = body.allow_remnawave_writes
+    if body.extend_days:
+        sub = await s.scalar(select(Subscription).where(Subscription.user_id == u.id))
+        if not sub:
+            raise HTTPException(400, "user has no subscription")
+        base = max(sub.end_date, billing.now())
+        sub.end_date = base + timedelta(days=body.extend_days)
+        sub.status = "active"
+        await billing.push_to_panel(s, u, sub)
+    await s.commit()
+    return {"ok": True, "balance_kopeks": u.balance_kopeks}
+
+
+# ---------- tariffs ----------
+class TariffIn(BaseModel):
+    name: str
+    description: str | None = None
+    prices: dict[str, int]
+    traffic_gb: int = 0
+    device_limit: int = 5
+    squads: list[str] = []
+    is_active: bool = True
+    trial_available: bool = False
+    trial_days: int = 3
+    sort: int = 0
+
+
+@r.get("/tariffs")
+async def tariffs(s: AsyncSession = Depends(get_session)):
+    return (await s.scalars(select(Tariff).order_by(Tariff.sort, Tariff.id))).all()
+
+
+@r.post("/tariffs")
+async def tariff_create(body: TariffIn, s: AsyncSession = Depends(get_session)):
+    t = Tariff(**body.model_dump())
+    s.add(t)
+    await s.commit()
+    return t
+
+
+@r.put("/tariffs/{tid}")
+async def tariff_update(tid: int, body: TariffIn, s: AsyncSession = Depends(get_session)):
+    t = await s.get(Tariff, tid)
+    if not t:
+        raise HTTPException(404)
+    for k, v in body.model_dump().items():
+        setattr(t, k, v)
+    await s.commit()
+    return t
+
+
+# ---------- payments ----------
+@r.get("/payments")
+async def payments(page: int = 1, s: AsyncSession = Depends(get_session)):
+    rows = (await s.execute(select(Payment, User).join(User, User.id == Payment.user_id)
+                            .order_by(Payment.id.desc()).offset((page - 1) * 50).limit(50))).all()
+    return [{"id": p.id, "user": notify.who(u), "user_id": u.id, "amount_kopeks": p.amount_kopeks,
+             "status": p.status, "is_paid": p.is_paid, "created_at": p.created_at, "paid_at": p.paid_at,
+             "external_id": p.external_id} for p, u in rows]
+
+
+# ---------- support ----------
+@r.get("/tickets")
+async def tickets(status: str = "open", s: AsyncSession = Depends(get_session)):
+    st = select(Ticket, User).join(User, User.id == Ticket.user_id)
+    if status != "all":
+        st = st.where(Ticket.status == status)
+    rows = (await s.execute(st.order_by(Ticket.updated_at.desc()).limit(100))).all()
+    return [{"id": t.id, "title": t.title, "status": t.status, "user": notify.who(u), "updated_at": t.updated_at}
+            for t, u in rows]
+
+
+@r.get("/tickets/{tid}")
+async def ticket(tid: int, s: AsyncSession = Depends(get_session)):
+    t = await s.get(Ticket, tid)
+    if not t:
+        raise HTTPException(404)
+    u = await s.get(User, t.user_id)
+    msgs = (await s.scalars(select(TicketMessage).where(TicketMessage.ticket_id == tid).order_by(TicketMessage.id))).all()
+    return {"id": t.id, "title": t.title, "status": t.status, "user": notify.who(u), "user_id": u.id,
+            "messages": [{"from_admin": m.is_from_admin, "text": m.text, "created_at": m.created_at} for m in msgs]}
+
+
+@r.post("/tickets/{tid}/reply")
+async def ticket_reply(tid: int, body: dict, s: AsyncSession = Depends(get_session)):
+    t = await s.get(Ticket, tid)
+    if not t:
+        raise HTTPException(404)
+    text = (body.get("text") or "").strip()
+    if text:
+        s.add(TicketMessage(ticket_id=t.id, is_from_admin=True, text=text))
+        t.status = "answered"
+    if body.get("close"):
+        t.status, t.closed_at = "closed", billing.now()
+    await s.commit()
+    if text:
+        u = await s.get(User, t.user_id)
+        await notify.to_user(u, f"💬 <b>Ответ поддержки</b> (обращение #{t.id}):\n\n{notify.esc(text)}",
+                             notify.app_button("Открыть обращение", f"/support/{t.id}"))
+    return {"ok": True}
+
+
+# ---------- broadcasts ----------
+class BroadcastIn(BaseModel):
+    text: str
+    segment: str = "all"
+    button_text: str | None = None
+    button_url: str | None = None
+    photo_file_id: str | None = None
+    dry_run: bool = False
+
+
+@r.post("/broadcasts")
+async def broadcast(body: BroadcastIn, bg: BackgroundTasks, s: AsyncSession = Depends(get_session)):
+    if body.segment not in ("all", "active", "expired", "no_sub"):
+        raise HTTPException(400, "bad segment")
+    b = Broadcast(**body.model_dump(exclude={"dry_run"}))
+    if body.dry_run:  # send only to admins to preview
+        await notify.to_admins("👁 Предпросмотр рассылки:\n\n" + body.text)
+        return {"preview": True}
+    s.add(b)
+    await s.commit()
+    bg.add_task(scheduler.run_broadcast, b.id)
+    return {"id": b.id}
+
+
+@r.get("/broadcasts")
+async def broadcasts(s: AsyncSession = Depends(get_session)):
+    return (await s.scalars(select(Broadcast).order_by(Broadcast.id.desc()).limit(50))).all()
+
+
+# ---------- settings (instructions etc.) ----------
+@r.put("/settings/{key}")
+async def setting_put(key: str, body: dict, s: AsyncSession = Depends(get_session)):
+    if key not in ("instructions",):
+        raise HTTPException(400, "unknown setting")
+    await s.merge(Setting(key=key, value=body.get("value")))
+    await s.commit()
+    return {"ok": True}

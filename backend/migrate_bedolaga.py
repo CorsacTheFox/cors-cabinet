@@ -27,58 +27,59 @@ async def main():
         # ---- users (keep Bedolaga ids so foreign keys stay simple)
         rows = await src.fetch("""select id, telegram_id, username, first_name, last_name, status, language,
             balance_kopeks, referred_by_id, email, email_verified, password_hash, google_id, remnawave_uuid,
-            created_at, last_activity from users""")
+            remnawave_id, has_had_paid_subscription, created_at, last_activity from users""")
         for r in rows:
             await dst.execute("""insert into users (id, legacy_id, telegram_id, username, first_name, last_name, status,
                   language, balance_kopeks, referred_by_id, email, email_verified, password_hash, google_id, remnawave_uuid,
-                  created_at, last_activity, notify_reminders, bot_blocked, allow_remnawave_writes)
-                values ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,lower($10),coalesce($11,false),$12,$13,$14,$15,$16,true,false,false)
+                  created_at, last_activity, panel_id, trial_used, notify_reminders, bot_blocked, allow_remnawave_writes)
+                values ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,lower($10),coalesce($11,false),$12,$13,$14,$15,$16,$17,$18,true,false,false)
                 on conflict (id) do update set telegram_id=excluded.telegram_id, username=excluded.username,
                   first_name=excluded.first_name, last_name=excluded.last_name, status=excluded.status,
                   balance_kopeks=excluded.balance_kopeks, email=excluded.email, email_verified=excluded.email_verified,
                   password_hash=excluded.password_hash, google_id=excluded.google_id,
-                  remnawave_uuid=excluded.remnawave_uuid, last_activity=excluded.last_activity""",
+                  remnawave_uuid=excluded.remnawave_uuid, panel_id=excluded.panel_id, last_activity=excluded.last_activity""",
                 r["id"], r["telegram_id"], r["username"], r["first_name"], r["last_name"],
                 "blocked" if r["status"] == "blocked" else ("deleted" if r["status"] == "deleted" else "active"),
                 r["language"] or "ru", r["balance_kopeks"] or 0, r["referred_by_id"], r["email"],
                 r["email_verified"], r["password_hash"], r["google_id"], r["remnawave_uuid"],
-                r["created_at"], r["last_activity"])
+                r["created_at"], r["last_activity"], r["remnawave_id"],
+                bool(r["remnawave_id"]))  # anyone who had a panel user already had trial or purchase
         stats["users"] = len(rows)
 
-        # ---- default tariffs from Bedolaga settings (only if none yet)
-        if not await dst.fetchval("select count(*) from tariffs"):
-            st = {r["key"]: r["value"] for r in await src.fetch("select key, value from system_settings")}
-            squad = st.get("SIMPLE_SUBSCRIPTION_SQUAD_UUID")
-            traffic = int(st.get("DEFAULT_TRAFFIC_LIMIT_GB") or 0)
-            devices = int(st.get("DEFAULT_DEVICE_LIMIT") or 5)
-            for i, d in enumerate((30, 60, 90, 360)):
-                price = st.get(f"PRICE_{d}_DAYS")
-                if price:
-                    await dst.execute("""insert into tariffs (name, period_days, price_kopeks, traffic_gb, device_limit,
-                        squads, is_active, is_trial, sort) values ($1,$2,$3,$4,$5,$6::jsonb,true,false,$7)""",
-                        f"{d} дней", d, int(price), traffic, devices, json.dumps([squad] if squad else []), i)
-            await dst.execute("""insert into tariffs (name, period_days, price_kopeks, traffic_gb, device_limit, squads,
-                is_active, is_trial, sort) values ('Пробный', $1, 0, $2, $3, $4::jsonb, true, true, 100)""",
-                int(st.get("TRIAL_DURATION_DAYS") or 3), traffic, devices, json.dumps([squad] if squad else []))
+        # ---- tariffs (Bedolaga tariffs table, keep ids)
+        rows = await src.fetch("select * from tariffs")
+        for r in rows:
+            pp = r["period_prices"]; pp = json.loads(pp) if isinstance(pp, str) else pp
+            sq = r["allowed_squads"]; sq = json.loads(sq) if isinstance(sq, str) else sq
+            await dst.execute("""insert into tariffs (id, legacy_id, name, description, prices, traffic_gb, device_limit,
+                  squads, is_active, trial_available, trial_days, sort)
+                values ($1,$1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10,$11)
+                on conflict (id) do update set name=excluded.name, description=excluded.description,
+                  prices=excluded.prices, traffic_gb=excluded.traffic_gb, device_limit=excluded.device_limit,
+                  squads=excluded.squads, is_active=excluded.is_active, trial_available=excluded.trial_available""",
+                r["id"], r["name"], r["description"], json.dumps(pp or {}), r["traffic_limit_gb"] or 0,
+                r["device_limit"] or 5, json.dumps(sq or []), r["is_active"], r["is_trial_available"],
+                r["trial_duration_days"] or 3, r["display_order"] or 0)
+        stats["tariffs"] = len(rows)
 
         # ---- subscriptions (one per user in Bedolaga data)
         rows = await src.fetch("""select id, user_id, status, is_trial, start_date, end_date, traffic_limit_gb,
-            traffic_used_gb, subscription_url, device_limit, connected_squads, remnawave_short_uuid, created_at
+            traffic_used_gb, subscription_url, device_limit, connected_squads, remnawave_short_uuid, created_at, tariff_id
             from subscriptions order by end_date""")
         for r in rows:
             await dst.execute("""insert into subscriptions (legacy_id, user_id, status, is_trial, start_date, end_date,
-                  traffic_limit_gb, traffic_used_bytes, device_limit, squads, subscription_url, remnawave_short_uuid, created_at)
-                values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13)
+                  traffic_limit_gb, traffic_used_bytes, device_limit, squads, subscription_url, remnawave_short_uuid, created_at, tariff_id)
+                values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14)
                 on conflict (user_id) do update set legacy_id=excluded.legacy_id, status=excluded.status,
                   is_trial=excluded.is_trial, start_date=excluded.start_date, end_date=excluded.end_date,
                   traffic_limit_gb=excluded.traffic_limit_gb, traffic_used_bytes=excluded.traffic_used_bytes,
                   device_limit=excluded.device_limit, squads=excluded.squads,
-                  subscription_url=excluded.subscription_url, remnawave_short_uuid=excluded.remnawave_short_uuid""",
+                  subscription_url=excluded.subscription_url, remnawave_short_uuid=excluded.remnawave_short_uuid, tariff_id=excluded.tariff_id""",
                 r["id"], r["user_id"], "active" if r["status"] == "active" else "expired", r["is_trial"],
                 r["start_date"], r["end_date"], r["traffic_limit_gb"] or 0,
                 int((r["traffic_used_gb"] or 0) * 1024 ** 3), r["device_limit"] or 5,
                 json.dumps(r["connected_squads"] if not isinstance(r["connected_squads"], str) else json.loads(r["connected_squads"] or "[]")),
-                r["subscription_url"], r["remnawave_short_uuid"], r["created_at"])
+                r["subscription_url"], r["remnawave_short_uuid"], r["created_at"], r["tariff_id"])
         stats["subscriptions"] = len(rows)
 
         # ---- transactions
@@ -137,7 +138,8 @@ async def main():
         "active_subs_legacy": await src.fetchval("select count(*) from subscriptions where status='active'"),
         "active_subs_new": await dst.fetchval("select count(*) from subscriptions where status='active'"),
         "users_without_remnawave": await dst.fetchval("select count(*) from users where remnawave_uuid is null"),
-        "tariffs": [dict(r) for r in await dst.fetch("select id, name, period_days, price_kopeks, traffic_gb, is_trial from tariffs order by sort")],
+        "tariffs": [dict(r) for r in await dst.fetch("select id, name, prices, device_limit, squads, trial_available from tariffs order by id")],
+        "users_with_panel_id": await dst.fetchval("select count(*) from users where panel_id is not null"),
     }
     print(json.dumps({"imported": stats, "check": rep}, ensure_ascii=False, default=str, indent=1))
 

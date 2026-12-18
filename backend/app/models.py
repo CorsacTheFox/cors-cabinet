@@ -25,6 +25,8 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255))
     google_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     remnawave_uuid: Mapped[str | None] = mapped_column(String(64), unique=True)
+    panel_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)  # Remnawave numeric user id
+    trial_used: Mapped[bool] = mapped_column(Boolean, default=False)
     balance_kopeks: Mapped[int] = mapped_column(BigInteger, default=0)
     referred_by_id: Mapped[int | None] = mapped_column(Integer)
     notify_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -40,14 +42,15 @@ class Tariff(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
     description: Mapped[str | None] = mapped_column(Text)
-    period_days: Mapped[int] = mapped_column(Integer)
-    price_kopeks: Mapped[int] = mapped_column(Integer)
+    prices: Mapped[dict] = mapped_column(JSONB, default=dict)  # {"30": 25900, "90": 64900} days -> kopeks
     traffic_gb: Mapped[int] = mapped_column(Integer, default=0)  # 0 = unlimited
     device_limit: Mapped[int] = mapped_column(Integer, default=5)
     squads: Mapped[list] = mapped_column(JSONB, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    is_trial: Mapped[bool] = mapped_column(Boolean, default=False)
+    trial_available: Mapped[bool] = mapped_column(Boolean, default=False)
+    trial_days: Mapped[int] = mapped_column(Integer, default=3)
     sort: Mapped[int] = mapped_column(Integer, default=0)
+    legacy_id: Mapped[int | None] = mapped_column(Integer, unique=True)
 
 
 class Subscription(Base):
