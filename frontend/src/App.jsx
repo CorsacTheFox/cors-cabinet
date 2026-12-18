@@ -1,6 +1,6 @@
 import React, { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react'
 import { Navigate, NavLink, Route, Routes } from 'react-router-dom'
-import { api, hasSession, inTelegram, loginTelegramWebApp } from './api.js'
+import { api, hasSession, inTelegram, loginTelegramWebApp, whenSessionExpires } from './api.js'
 import { Icon, Logo, ToastHost } from './ui.jsx'
 import Login, { OAuthCallback } from './pages/Login.jsx'
 import Home from './pages/Home.jsx'
@@ -41,7 +41,7 @@ export default function App() {
     if (inTelegram) { try { await loginTelegramWebApp() } catch (e) { return setErr(e.message) } }
     if (inTelegram || hasSession()) await reload(); else setMe(null)
   }
-  useEffect(() => { boot() }, [])
+  useEffect(() => { whenSessionExpires(() => setMe(null)); boot() }, [])
   if (me === undefined) return <div className="auth"><header><Logo size={64} />{err ? <><h1>Не удалось открыть кабинет</h1><p className="muted">{err}</p><button className="btn" onClick={boot}>Повторить</button></> : <p className="muted" role="status">Открываем кабинет…</p>}</header></div>
   return <Ctx.Provider value={{ me, reload }}><ToastHost><Backdrop /><div className={'shell' + (me?.terms_accepted ? ' in' : '')}>
     {me?.terms_accepted && <Nav me={me} />}

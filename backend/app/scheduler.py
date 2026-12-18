@@ -148,6 +148,16 @@ async def daily_summary():
                            f"Активных подписок: {active}\nИстекают в ближайшие 3 дня: {expiring}")
 
 
+def broadcast_button(b: Broadcast):
+    if not (b.button_text and b.button_url):
+        return None
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    btn = (InlineKeyboardButton(text=b.button_text, web_app=WebAppInfo(url=b.button_url))
+           if b.button_url.startswith(notify.settings.PUBLIC_URL) else
+           InlineKeyboardButton(text=b.button_text, url=b.button_url))
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+
+
 async def run_broadcast(bid: int):
     async with Session() as s:
         b = await s.get(Broadcast, bid)
@@ -165,13 +175,7 @@ async def run_broadcast(bid: int):
         elif b.segment == "no_sub":
             q = q.where(User.id.not_in(anysub))
         users = (await s.scalars(q)).all()
-        kb = None
-        if b.button_text and b.button_url:
-            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-            btn = (InlineKeyboardButton(text=b.button_text, web_app=WebAppInfo(url=b.button_url))
-                   if b.button_url.startswith(notify.settings.PUBLIC_URL) else
-                   InlineKeyboardButton(text=b.button_text, url=b.button_url))
-            kb = InlineKeyboardMarkup(inline_keyboard=[[btn]])
+        kb = broadcast_button(b)
         for u in users:
             ok = await notify.to_user(u, b.text, kb, photo=b.photo_file_id)
             if ok:

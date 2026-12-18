@@ -62,12 +62,20 @@ export const hasSession = () => !!localStorage.getItem(RT)
 const refresh = () => refreshing ||= doRefresh().finally(() => { refreshing = null })
 async function doRefresh() {
   const rt = localStorage.getItem(RT)
-  if (!rt) return false
-  const r = await raw('POST', '/auth/refresh', { refresh_token: rt })
-  if (r.ok) { saveTokens(r.data); return true }
-  if (r.status === 401 || r.status === 403) localStorage.removeItem(RT)
+  if (rt) {
+    const r = await raw('POST', '/auth/refresh', { refresh_token: rt })
+    if (r.ok) { saveTokens(r.data); return true }
+    if (r.status !== 401 && r.status !== 403) return false
+    const other = localStorage.getItem(RT)
+    if (other && other !== rt) return doRefresh() // another tab has already got a new one
+    localStorage.removeItem(RT)
+  }
+  access = null
+  if (inTelegram) { try { await loginTelegramWebApp(); return true } catch { /* ask to sign in below */ } }
   return false
 }
+let onExpired = () => {}
+export const whenSessionExpires = f => { onExpired = f }
 
 function unwrap(r) {
   if (r.ok) return r.data
@@ -77,11 +85,13 @@ export async function api(method, path, body) {
   if (!access) await refresh()
   let r = await raw(method, path, body, access)
   if (r.status === 401 && await refresh()) r = await raw(method, path, body, access)
+  if (r.status === 401 && !hasSession()) onExpired()
   return unwrap(r)
 }
 export const pub = async (method, path, body) => unwrap(await raw(method, path, body))
 
 const ERR = {
+  'invalid token': 'Сессия закончилась. Войдите заново.', 'no token': 'Сессия закончилась. Войдите заново.',
   'panel unavailable': 'Панель Remnawave не ответила. Попробуйте ещё раз.',
   'wrong email or password': 'Неверная почта или пароль.', 'invalid email': 'Проверьте адрес почты.',
   'password too short': 'Пароль должен быть не короче 8 символов.', 'email already registered': 'Эта почта уже зарегистрирована. Войдите или восстановите пароль.',

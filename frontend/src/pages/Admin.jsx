@@ -82,8 +82,9 @@ function TariffsAdmin() {
 
 const SEG = { all: 'Все', active: 'С активной подпиской', expired: 'С истёкшей подпиской', no_sub: 'Без подписки' }
 function Broadcasts() {
-  const toast = useToast(); const q = useLoad(() => api('GET', '/admin/broadcasts')); const [f, setF] = useState({ text: '', segment: 'all', button_text: '', button_url: '' }); const [ask, setAsk] = useState(false); const [busy, setBusy] = useState(false)
+  const toast = useToast(); const q = useLoad(() => api('GET', '/admin/broadcasts')); const [f, setF] = useState(() => ({ segment: 'all', button_text: '', button_url: '', text: sessionStorage.getItem('cab_draft') || '' })); const [ask, setAsk] = useState(false); const [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
+  useEffect(() => { sessionStorage.setItem('cab_draft', f.text) }, [f.text]) // survives signing in again
   const send = async dry => { setBusy(true); try { await api('POST', '/admin/broadcasts', { ...f, button_text: f.button_text || null, button_url: f.button_url || null, dry_run: dry }); toast(dry ? 'Предпросмотр отправлен в бота' : 'Рассылка началась'); if (!dry) setF({ ...f, text: '' }); q.load() } catch (e) { toast(e.message, true) } setBusy(false); setAsk(false) }
   return <><section className="card"><h2>Новый анонс</h2><Field label="Кому"><select value={f.segment} onChange={set('segment')}>{Object.entries(SEG).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
     <Field label="Текст" hint="Можно использовать теги Telegram: <b>, <i>, <a>"><textarea maxLength={4096} value={f.text} onChange={set('text')} /></Field><Field label="Текст кнопки"><input value={f.button_text} maxLength={64} onChange={set('button_text')} /></Field><Field label="Ссылка кнопки"><input type="url" placeholder="https://" value={f.button_url} onChange={set('button_url')} /></Field>

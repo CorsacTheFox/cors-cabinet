@@ -1,6 +1,7 @@
 import logging
 from datetime import timedelta
 
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import cast, func, or_, select, String
@@ -287,12 +288,21 @@ class BroadcastIn(BaseModel):
 
 
 @r.post("/broadcasts")
-async def broadcast(body: BroadcastIn, bg: BackgroundTasks, s: AsyncSession = Depends(get_session)):
+async def broadcast(body: BroadcastIn, bg: BackgroundTasks, me: User = Depends(admin_user), s: AsyncSession = Depends(get_session)):
     if body.segment not in ("all", "active", "expired", "no_sub"):
         raise HTTPException(400, "bad segment")
     b = Broadcast(**body.model_dump(exclude={"dry_run"}))
-    if body.dry_run:  # send only to admins to preview
-        await notify.to_admins("👁 Предпросмотр рассылки:\n\n" + body.text)
+    if body.dry_run:  # exactly the same message, only to the admin who asked
+        if not notify.bot:
+            raise HTTPException(400, "Бот не настроен.")
+        try:
+            await notify.bot.send_message(me.telegram_id, body.text, reply_markup=scheduler.broadcast_button(b), disable_web_page_preview=True)
+        except TelegramForbiddenError:
+            raise HTTPException(400, "Бот не может вам написать. Нажмите в нём «Старт» и повторите.")
+        except TelegramBadRequest as e:
+            raise HTTPException(400, f"Telegram не принял сообщение: {e.message}")
+        except TelegramAPIError:
+            raise HTTPException(400, "Telegram не ответил. Попробуйте ещё раз.")
         return {"preview": True}
     s.add(b)
     await s.commit()
