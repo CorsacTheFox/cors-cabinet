@@ -15,14 +15,21 @@ export async function initTelegram() {
   const w = window.Telegram?.WebApp
   if (!w?.initData) return
   tg = w; inTelegram = true
-  tg.ready(); tg.expand(); setTheme(theme)
+  tg.ready(); tg.expand(); applyTheme()
+  tg.onEvent?.('themeChanged', applyTheme)
 }
 
-// light by default; dark only if the user turned it on in the profile
+// mode: auto (follows the system, or Telegram inside the mini app) / light / dark, chosen in the profile
 const listeners = new Set()
-export let theme = localStorage.getItem('cab_theme') === 'dark' ? 'dark' : 'light'
-export function setTheme(t) {
-  theme = t; localStorage.setItem('cab_theme', t); document.documentElement.dataset.theme = t
+const saved = localStorage.getItem('cab_theme')
+export let themeMode = saved === 'dark' || saved === 'light' ? saved : 'auto'
+const dark = matchMedia('(prefers-color-scheme: dark)')
+const resolve = () => themeMode !== 'auto' ? themeMode : tg?.colorScheme === 'dark' || (!tg?.colorScheme && dark.matches) ? 'dark' : 'light'
+export let theme = resolve()
+dark.addEventListener?.('change', () => applyTheme())
+export function setTheme(mode) { themeMode = mode; localStorage.setItem('cab_theme', mode); applyTheme() }
+export function applyTheme() {
+  const t = theme = resolve(); document.documentElement.dataset.theme = t
   const bg = t === 'dark' ? '#0A0D16' : '#F6F8FC'
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg)
   try { tg?.setHeaderColor(bg); tg?.setBackgroundColor(bg) } catch { /* old client */ }

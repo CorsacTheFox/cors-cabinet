@@ -6,6 +6,13 @@ import { Field, Logo, Page, Tabs, useLoad, Wait } from '../ui.jsx'
 import { Docs } from './Legal.jsx'
 
 export const TYPES = { deposit: 'Пополнение', subscription_payment: 'Подписка', referral_reward: 'Бонус за приглашение', manual: 'Корректировка', gift_payment: 'Подарок', withdrawal: 'Вывод' }
+// Bedolaga stored some charges without a minus, so the sign comes from the type
+const SPENT = ['subscription_payment', 'gift_payment', 'withdrawal']
+export const Operation = ({ t }) => {
+  if (t.type === 'payment') return <div className="row"><span className="grow"><b>Пополнение не оплачено</b><small>{when(t.created_at)} · {t.status === 'PENDING' ? 'ждёт оплаты' : t.status === 'CHARGEBACKED' ? 'возврат' : 'отменено'}</small></span><b className="num" style={{ color: 'var(--muted)', fontWeight: 400 }}>{rub(t.amount_kopeks)}</b></div>
+  const sum = SPENT.includes(t.type) ? -Math.abs(t.amount_kopeks) : t.amount_kopeks
+  return <div className="row"><span className="grow"><b>{TYPES[t.type] || 'Операция'}</b><small>{when(t.created_at)}{t.description ? ' · ' + t.description : ''}</small></span><b className="num" style={{ color: sum > 0 ? 'var(--ok)' : undefined }}>{sum > 0 ? '+' : ''}{rub(sum)}</b></div>
+}
 export default function Balance() {
   const { me } = useMe(); const nav = useNavigate(); const q = useLoad(() => api('GET', '/transactions'))
   const [sum, setSum] = useState('300'); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
@@ -19,7 +26,7 @@ export default function Balance() {
       <button className="btn wide" disabled={busy || !ok}>{busy ? 'Секунду…' : 'Пополнить через СБП'}</button><Docs>Оплачивая, вы принимаете</Docs></form>
     <div className="sec"><h2>История</h2></div>
     {!q.data ? <Wait q={q} /> : !q.data.length ? <div className="card empty muted">Здесь появятся пополнения и покупки.</div> :
-      <div className="rows">{q.data.map(t => <div className="row" key={t.id}><span className="grow"><b>{TYPES[t.type] || 'Операция'}</b><small>{when(t.created_at)}{t.description ? ' · ' + t.description : ''}</small></span><b className="num" style={{ color: t.amount_kopeks > 0 ? 'var(--ok)' : undefined }}>{t.amount_kopeks > 0 ? '+' : ''}{rub(t.amount_kopeks)}</b></div>)}</div>}
+      <div className="rows">{q.data.map(t => <Operation key={t.id} t={t} />)}</div>}
   </Page>
 }
 

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { NavLink, Route, Routes, useParams } from 'react-router-dom'
 import { useMe } from '../App.jsx'
-import { api, day, days, rub, when } from '../api.js'
+import { api, day, days, gb, rub, when } from '../api.js'
 import { Confirm, Daily, Field, Page, Sheet, Switch, Tabs, useLoad, useToast, Wait } from '../ui.jsx'
+import { Operation } from './Balance.jsx'
 import { Chat, STATUS, TicketRow } from './Support.jsx'
 
 const iso = d => d.toISOString().slice(0, 10)
@@ -20,14 +21,56 @@ function Stats() {
 }
 
 const uname = u => u.username ? '@' + u.username : u.first_name || u.email || 'Без имени'
+function History({ q }) {
+  const [all, setAll] = useState(false); const list = q.data
+  return <section style={{ display: 'grid', gap: 10 }}><h3>История операций</h3>{!list ? <Wait q={q} rows={2} /> : !list.length ? <p className="muted">Операций пока нет.</p> : <>
+    <div className="rows">{(all ? list : list.slice(0, 5)).map(t => <Operation key={t.id} t={t} />)}</div>
+    {!all && list.length > 5 && <button className="btn quiet wide" onClick={() => setAll(true)}>Показать все ({list.length})</button>}</>}</section>
+}
+export const tgLink = u => u.username ? 'https://t.me/' + u.username : u.telegram_id ? 'tg://user?id=' + u.telegram_id : null
+function Card({ q, uid, onChanged }) {
+  const toast = useToast(); const [del, setDel] = useState(null); const c = q.data
+  if (!c) return <Wait q={q} rows={3} />
+  const s = c.subscription, p = c.panel, link = tgLink(c), kv = rows => <dl className="kv">{rows.filter(Boolean).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v ?? '—'}</dd></div>)}</dl>
+  const login = [c.telegram_id && 'Telegram', c.email && ('почта' + (c.email_verified ? '' : ' (не подтв.)')), c.google && 'Google'].filter(Boolean).join(', ')
+  return <>
+    <section style={{ display: 'grid', gap: 10 }}><h3>Профиль</h3>{kv([
+      ['Имя', [c.first_name, c.last_name].filter(Boolean).join(' ') || null],
+      ['Telegram', c.telegram_id ? <>{link ? <a href={link} target="_blank" rel="noreferrer">{c.username ? '@' + c.username : 'открыть чат'}</a> : null}<small>ID {c.telegram_id}{c.bot_blocked ? ' · бот заблокирован' : ''}</small></> : null],
+      ['Почта', c.email], ['Вход', login || null],
+      ['Регистрация', day(c.created_at)], ['Был в кабинете', c.last_activity ? when(c.last_activity) : null],
+      ['Пополнил всего', rub(c.deposited_kopeks)], ['Потратил на подписки', rub(c.spent_kopeks)],
+      ['Промогруппа', c.promo_group || 'Обычная'],
+      ['Пригласил его', c.referred_by ? '№ ' + c.referred_by.id + ' ' + (c.referred_by.name || '') : null],
+      ['Приглашено', c.referrals + (c.referral_earned_kopeks ? ' · ' + rub(c.referral_earned_kopeks) : '')],
+      ['Remnawave', c.panel_id ? '№ ' + c.panel_id : null]])}</section>
+    {s && <section style={{ display: 'grid', gap: 10 }}><h3>Подписка</h3>{kv([
+      ['Тариф', (s.tariff || '—') + (s.is_trial ? ' (пробный)' : '')],
+      ['Действует', day(s.start_date) + ' — ' + day(s.end_date)],
+      ['Статус', p?.status ? s.status + ' · панель ' + p.status : s.status],
+      ['Устройства', (c.devices ? c.devices.length : '?') + ' из ' + (p?.device_limit ?? s.device_limit)],
+      ['Трафик', p ? gb(p.used_bytes) + (s.traffic_limit_gb ? ' из ' + s.traffic_limit_gb + ' ГБ' : '') : null],
+      ['Трафик за всё время', p?.lifetime_bytes != null ? gb(p.lifetime_bytes) : null],
+      ['Последнее подключение', p?.online_at ? when(p.online_at) : null],
+      ['Автопродление', s.autopay ? 'Включено' : 'Выключено'],
+      p?.user_agent && ['Последний клиент', p.user_agent]])}
+      {s.subscription_url && <button className="btn quiet sm" onClick={() => navigator.clipboard.writeText(s.subscription_url).then(() => toast('Ссылка скопирована'))}>Скопировать ссылку подписки</button>}</section>}
+    {c.panel_id && <section style={{ display: 'grid', gap: 10 }}><h3>Устройства</h3>{!c.devices ? <p className="muted">Панель сейчас недоступна.</p> : !c.devices.length ? <p className="muted">Устройств нет.</p> :
+      <div className="rows">{c.devices.map(d => <div className="row" key={d.hwid}><span className="grow"><b>{d.model || d.platform || 'Устройство'}</b><small>{[d.platform, d.os, d.app].filter(Boolean).join(' · ')}{d.last_seen ? ' · ' + when(d.last_seen) : ''}</small></span><button className="btn quiet sm" onClick={() => setDel(d)}>Отвязать</button></div>)}</div>}</section>}
+    {del && <Confirm title="Отвязать устройство?" text={(del.model || del.platform || 'Устройство') + ' перестанет занимать слот.'} action="Отвязать" danger onClose={() => setDel(null)}
+      onYes={async () => { try { await api('DELETE', '/admin/users/' + uid + '/devices/' + encodeURIComponent(del.hwid)); toast('Устройство отвязано'); await onChanged() } catch (e) { toast(e.message, true) } setDel(null) }} />}
+  </>
+}
 function UserSheet({ u, onClose, onSaved }) {
   const { me } = useMe()
-  const groups = useLoad(() => api('GET', '/admin/promo-groups'))
+  const groups = useLoad(() => api('GET', '/admin/promo-groups')); const hist = useLoad(() => api('GET', '/admin/users/' + u.id + '/history'), [u.id]); const card = useLoad(() => api('GET', '/admin/users/' + u.id + '/card'), [u.id])
   const toast = useToast(); const [money, setMoney] = useState(''); const [note, setNote] = useState(''); const [ext, setExt] = useState(''); const [ask, setAsk] = useState(null); const [busy, setBusy] = useState(false)
-  const act = async (body, msg) => { setBusy(true); try { await api('PATCH', '/admin/users/' + u.id, body); toast(msg); await onSaved() } catch (e) { toast(e.message, true) } setBusy(false); setAsk(null) }
+  const act = async (body, msg) => { setBusy(true); try { await api('PATCH', '/admin/users/' + u.id, body); toast(msg); await Promise.all([onSaved(), hist.load(), card.load()]) } catch (e) { toast(e.message, true) } setBusy(false); setAsk(null) }
   if (ask) return <Confirm {...ask} onClose={() => setAsk(null)} />
   const sum = Math.round(Number(money) * 100), n = Math.trunc(Number(ext)), end = u.subscription?.end_date
   return <Sheet title={uname(u)} onClose={onClose}><small>№ {u.id}{u.telegram_id ? ' · Telegram ' + u.telegram_id : ''}{u.email ? ' · ' + u.email : ''}<br />Баланс {rub(u.balance_kopeks)} · {end ? (new Date(end) > new Date() ? 'подписка до ' : 'закончилась ') + day(end) : 'без подписки'}</small>
+    <Card q={card} uid={u.id} onChanged={card.load} />
+    <History q={hist} />
     <div className="form"><Field label="Изменить баланс, ₽" hint="С минусом, чтобы списать"><input type="number" step="0.01" value={money} onChange={e => setMoney(e.target.value)} /></Field><Field label="Комментарий" hint="Пользователь увидит его в истории"><input value={note} onChange={e => setNote(e.target.value)} /></Field>
       <button className="btn" disabled={busy || !sum} onClick={() => setAsk({ title: 'Изменить баланс?', text: uname(u) + ': ' + (sum > 0 ? '+' : '') + rub(sum), action: 'Изменить', onYes: () => act({ balance_delta_kopeks: sum, comment: note || undefined }, 'Баланс изменён') })}>Изменить баланс</button></div>
     {u.subscription && <div className="form"><Field label="Продлить, дней"><input type="number" min="1" value={ext} onChange={e => setExt(e.target.value)} /></Field><button className="btn" disabled={busy || !(n > 0)} onClick={() => setAsk({ title: 'Продлить подписку?', text: uname(u) + ': плюс ' + days(n), action: 'Продлить', onYes: () => act({ extend_days: n }, 'Подписка продлена') })}>Продлить</button></div>}
@@ -36,12 +79,20 @@ function UserSheet({ u, onClose, onSaved }) {
     <button className={'btn ' + (u.status === 'active' ? 'danger' : 'quiet')} disabled={busy} onClick={() => u.status === 'active' ? setAsk({ title: 'Заблокировать?', text: uname(u) + ' не сможет войти в кабинет. Подписка в панели не отключится.', action: 'Заблокировать', danger: true, onYes: () => act({ status: 'blocked' }, 'Заблокирован') }) : act({ status: 'active' }, 'Разблокирован')}>{u.status === 'active' ? 'Заблокировать' : 'Разблокировать'}</button></Sheet>
 }
 function Users() {
-  const [text, setText] = useState(''); const [s, setS] = useState(''); const [id, setId] = useState(null)
+  const [text, setText] = useState(''); const [s, setS] = useState(''); const [id, setId] = useState(null); const [st, setSt] = useState(''); const [bal, setBal] = useState('')
+  const [more, setMore] = useState([]); const [page, setPage] = useState(1); const [lastLen, setLastLen] = useState(0); const [busy, setBusy] = useState(false)
   useEffect(() => { const t = setTimeout(() => setS(text.trim()), 300); return () => clearTimeout(t) }, [text])
-  const q = useLoad(() => api('GET', '/admin/users?q=' + encodeURIComponent(s)), [s]); const u = q.data?.find(x => x.id === id)
+  const url = p => '/admin/users?' + new URLSearchParams({ q: s, status: st, balance: bal, page: p })
+  const q = useLoad(async () => { const d = await api('GET', url(1)); setMore([]); setPage(1); setLastLen(d.length); return d }, [s, st, bal])
+  const list = q.data && [...q.data, ...more], hasMore = lastLen === 50
+  const next = async () => { setBusy(true); try { const d = await api('GET', url(page + 1)); setMore([...more, ...d]); setPage(page + 1); setLastLen(d.length) } finally { setBusy(false) } }
+  const u = list?.find(x => x.id === id)
   return <><input type="search" aria-label="Поиск пользователей" placeholder="Имя, почта, номер или Telegram ID" value={text} onChange={e => setText(e.target.value)} />
-    {!q.data ? <Wait q={q} /> : !q.data.length ? <div className="card empty muted">Никого не нашли.</div> : <div className="rows">{q.data.map(u => { const end = u.subscription?.end_date, on = end && new Date(end) > new Date()
-      return <button className="row" key={u.id} onClick={() => setId(u.id)}><span className="grow"><b>{uname(u)}</b><small>{u.email && u.username ? u.email + ' · ' : ''}{rub(u.balance_kopeks)}</small></span><span className={'tag ' + (u.status !== 'active' ? 'bad' : on ? 'ok' : '')}>{u.status !== 'active' ? 'Заблокирован' : on ? 'до ' + day(end) : end ? 'Закончилась' : 'Без подписки'}</span></button> })}</div>}
+    <div style={{ display: 'flex', gap: 8 }}><select aria-label="Статус" value={st} onChange={e => setSt(e.target.value)}><option value="">Все статусы</option><option value="active">Активная подписка</option><option value="trial">Пробный период</option><option value="expired">Подписка закончилась</option><option value="none">Без подписки</option><option value="blocked">Заблокирован в кабинете</option><option value="bot_blocked">Заблокировал бота</option></select>
+      <select aria-label="Баланс" value={bal} onChange={e => setBal(e.target.value)}><option value="">Любой баланс</option><option value="positive">Больше нуля</option><option value="zero">Ноль</option><option value="negative">Меньше нуля</option></select></div>
+    {!q.data ? <Wait q={q} /> : !list.length ? <div className="card empty muted">Никого не нашли.</div> : <><div className="rows">{list.map(u => { const end = u.subscription?.end_date, on = end && new Date(end) > new Date()
+      return <button className="row" key={u.id} onClick={() => setId(u.id)}><span className="grow"><b>{uname(u)}</b><small>{u.email && u.username ? u.email + ' · ' : ''}{rub(u.balance_kopeks)}</small></span><span className={'tag ' + (u.status !== 'active' ? 'bad' : on ? 'ok' : '')}>{u.status !== 'active' ? 'Заблокирован' : on ? 'до ' + day(end) : end ? 'Закончилась' : 'Без подписки'}</span></button> })}</div>
+      {hasMore && <button className="btn quiet wide" disabled={busy} onClick={next}>{busy ? 'Загружаем…' : 'Показать ещё'}</button>}<small>Показано: {list.length}</small></>}
     {u && <UserSheet key={u.id} u={u} onClose={() => setId(null)} onSaved={q.load} />}</>
 }
 function Payments() {

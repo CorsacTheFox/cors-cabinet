@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import timedelta
 
@@ -57,14 +58,22 @@ async def stats(days: int = 30, s: AsyncSession = Depends(get_session)):
 
 
 @r.get("/users")
-async def users(q: str = "", page: int = 1, s: AsyncSession = Depends(get_session)):
+async def users(q: str = "", page: int = 1, status: str = "", balance: str = "", s: AsyncSession = Depends(get_session)):
     st = select(User, Subscription).outerjoin(Subscription, Subscription.user_id == User.id)
+    now = billing.now()
+    live = (Subscription.status == "active") & (Subscription.end_date > now)
+    st = st.where({"active": live & ~Subscription.is_trial, "trial": live & Subscription.is_trial,
+                   "expired": Subscription.id.is_not(None) & ~live, "none": Subscription.id.is_(None),
+                   "blocked": User.status != "active", "bot_blocked": User.bot_blocked}.get(status, True))
+    st = st.where({"positive": User.balance_kopeks > 0, "zero": User.balance_kopeks == 0,
+                   "negative": User.balance_kopeks < 0}.get(balance, True))
     if q:
         like = f"%{q.lower()}%"
         st = st.where(or_(func.lower(User.username).like(like), func.lower(User.email).like(like),
                           cast(User.telegram_id, String).like(like), cast(User.id, String) == q,
                           func.lower(User.first_name).like(like)))
-    rows = (await s.execute(st.order_by(User.id.desc()).offset((page - 1) * 50).limit(50))).all()
+    order = User.balance_kopeks.desc() if balance == "positive" else User.id.desc()
+    rows = (await s.execute(st.order_by(order, User.id.desc()).offset((max(page, 1) - 1) * 50).limit(50))).all()
     return [{"id": u.id, "telegram_id": u.telegram_id, "username": u.username, "first_name": u.first_name,
              "email": u.email, "balance_kopeks": u.balance_kopeks, "status": u.status, "panel_id": u.panel_id,
              "created_at": u.created_at, "bot_blocked": u.bot_blocked, "promo_group_id": u.promo_group_id, "referred_by_id": u.referred_by_id, "allow_remnawave_writes": u.allow_remnawave_writes,
@@ -109,6 +118,72 @@ async def user_patch(uid: int, body: UserPatch, s: AsyncSession = Depends(get_se
         await billing.push_to_panel(s, u, sub)
     await s.commit()
     return {"ok": True, "balance_kopeks": u.balance_kopeks}
+
+
+@r.get("/users/{uid}/history")
+async def user_history(uid: int, s: AsyncSession = Depends(get_session)):
+    """Balance operations plus payments that were started but not paid (paid ones are already deposits)."""
+    ops = (await s.scalars(select(Transaction).where(Transaction.user_id == uid).order_by(Transaction.created_at.desc()).limit(200))).all()
+    unpaid = (await s.scalars(select(Payment).where(Payment.user_id == uid, Payment.is_paid.is_(False))
+                              .order_by(Payment.created_at.desc()).limit(200))).all()
+    rows = [{"id": f"t{t.id}", "type": t.type, "amount_kopeks": t.amount_kopeks, "description": t.description,
+             "created_at": t.created_at} for t in ops]
+    rows += [{"id": f"p{p.id}", "type": "payment", "amount_kopeks": p.amount_kopeks, "status": p.status,
+              "created_at": p.created_at} for p in unpaid]
+    return sorted(rows, key=lambda x: x["created_at"], reverse=True)[:200]
+
+
+@r.get("/users/{uid}/card")
+async def user_card(uid: int, s: AsyncSession = Depends(get_session)):
+    """Everything about one user for the admin sheet; panel data is best effort."""
+    u = await s.get(User, uid)
+    if not u:
+        raise HTTPException(404)
+    sub = await s.scalar(select(Subscription).where(Subscription.user_id == uid))
+    tariff = await s.get(Tariff, sub.tariff_id) if sub and sub.tariff_id else None
+    ref = await s.get(User, u.referred_by_id) if u.referred_by_id else None
+    group = await s.get(PromoGroup, u.promo_group_id) if u.promo_group_id else None
+    sums = dict((await s.execute(select(Transaction.type, func.sum(func.abs(Transaction.amount_kopeks)))
+                                 .where(Transaction.user_id == uid).group_by(Transaction.type))).all())
+    card = {
+        "id": u.id, "telegram_id": u.telegram_id, "username": u.username, "first_name": u.first_name,
+        "last_name": u.last_name, "email": u.email, "email_verified": u.email_verified, "google": bool(u.google_id),
+        "password": bool(u.password_hash), "language": u.language, "status": u.status, "bot_blocked": u.bot_blocked,
+        "created_at": u.created_at, "last_activity": u.last_activity, "panel_id": u.panel_id,
+        "remnawave_uuid": u.remnawave_uuid, "balance_kopeks": u.balance_kopeks, "referral_code": u.referral_code,
+        "referred_by": ref and {"id": ref.id, "name": ("@" + ref.username) if ref.username else ref.first_name or ref.email},
+        "referrals": await s.scalar(select(func.count()).select_from(User).where(User.referred_by_id == uid)),
+        "promo_group": group.name if group else None, "notify_reminders": u.notify_reminders,
+        "deposited_kopeks": sums.get("deposit", 0), "spent_kopeks": sums.get("subscription_payment", 0),
+        "referral_earned_kopeks": sums.get("referral_reward", 0),
+        "subscription": sub and {"tariff": tariff.name if tariff else None, "status": sub.status, "is_trial": sub.is_trial,
+                                 "start_date": sub.start_date, "end_date": sub.end_date, "device_limit": sub.device_limit,
+                                 "traffic_limit_gb": sub.traffic_limit_gb, "autopay": sub.autopay,
+                                 "subscription_url": sub.subscription_url},
+        "panel": None, "devices": None,
+    }
+    if u.panel_id:
+        try:
+            pu, devs = await asyncio.gather(panel.get_user(u.panel_id), panel.devices(u.panel_id))
+            t = (pu or {}).get("userTraffic") or {}
+            card["panel"] = pu and {"status": pu.get("status"), "used_bytes": t.get("usedTrafficBytes") or 0,
+                                    "lifetime_bytes": t.get("lifetimeUsedTrafficBytes"), "online_at": t.get("onlineAt"),
+                                    "device_limit": pu.get("hwidDeviceLimit"), "user_agent": pu.get("subLastUserAgent")}
+            card["devices"] = [{"hwid": d["hwid"], "platform": d.get("platform"), "model": d.get("deviceModel"),
+                                "os": d.get("osVersion"), "app": (d.get("userAgent") or "").split("/")[0],
+                                "created_at": d.get("createdAt"), "last_seen": d.get("updatedAt")} for d in devs]
+        except Exception as e:
+            log.warning("panel card for user %s: %s", uid, e)
+    return card
+
+
+@r.delete("/users/{uid}/devices/{hwid}")
+async def user_device_delete(uid: int, hwid: str, s: AsyncSession = Depends(get_session)):
+    u = await s.get(User, uid)
+    if not u or not u.panel_id:
+        raise HTTPException(404)
+    await panel.delete_device(u.panel_id, hwid)
+    return {"ok": True}
 
 
 # ---------- tariffs ----------
